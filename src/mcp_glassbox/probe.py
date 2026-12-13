@@ -25,6 +25,8 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 from mcp_glassbox.html_report import write_session_report
 from mcp_glassbox.lint import KNOWN_PROTOCOL_VERSIONS
@@ -757,7 +759,8 @@ def _attach(report: ProbeReport, stderr: list[str], root: Path) -> None:
     uri = next((ln.split("trace ready: ", 1)[1] for ln in stderr if "trace ready: " in ln), "")
     if not uri:
         return
-    html = Path(uri.removeprefix("file://"))
+    parsed = urlparse(uri.strip())
+    html = Path(url2pathname(parsed.path)) if parsed.scheme == "file" else Path(uri.strip())
     jsonl = html.with_suffix(".jsonl")
     if not jsonl.is_file():
         return
