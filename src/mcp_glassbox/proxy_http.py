@@ -15,6 +15,7 @@ from __future__ import annotations
 import http.client
 import json
 import socket
+import socketserver
 import sys
 import threading
 import time
@@ -523,6 +524,14 @@ class GlassboxHTTPProxy(ThreadingHTTPServer):
     """Reverse proxy server; ``serve_forever()`` it, then ``server_close()``."""
 
     daemon_threads = True
+
+    def server_bind(self) -> None:
+        # HTTPServer.server_bind does a reverse DNS lookup (socket.getfqdn) that
+        # can stall for many seconds on some hosts; the proxy never uses the name.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = int(port)
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         exc = sys.exc_info()[1]

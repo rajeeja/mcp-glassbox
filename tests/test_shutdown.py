@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import signal
 import subprocess
 import sys
@@ -56,10 +57,16 @@ def test_http_proxy_finalizes_trace_on_sigterm(tmp_path: Path) -> None:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        env={**os.environ, "PYTHONFAULTHANDLER": "1"},
     )
     _wait_for(lambda: any((trace / "sessions").glob("*.jsonl")) if trace.exists() else False)
     proc.send_signal(signal.SIGTERM)
-    _, err = proc.communicate(timeout=15)
+    try:
+        _, err = proc.communicate(timeout=15)
+    except subprocess.TimeoutExpired:
+        proc.send_signal(signal.SIGABRT)  # faulthandler dumps every thread's stack
+        _, err = proc.communicate(timeout=10)
+        raise AssertionError(f"proxy did not stop on SIGTERM:\n{err}") from None
     assert proc.returncode == 0, err
     assert _session(trace).ended_at
     assert "Traceback" not in err
