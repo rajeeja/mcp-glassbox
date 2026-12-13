@@ -1,0 +1,791 @@
+"""Active conformance probe: send a stdio server the calls that usually break it.
+
+``mcp-glassbox probe -- <server command>`` starts the server under ``wrap`` (so
+the whole exchange is recorded), then acts as a small MCP client. It checks the
+handshake, JSON-RPC id handling, unknown methods and tools, notifications, and
+how each tool answers a call that is missing its required arguments or passes
+the wrong types. Findings are appended to the recorded session as checks, so
+the HTML report, ``check`` and ``export-bundle`` all carry them.
+
+Calls are chosen to be safe on a real server: a tool is only ever called with
+its required arguments missing, with wrong-typed arguments when it declares
+``readOnlyHint``, or with no arguments when it is read-only and needs none.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from mcp_glassbox.html_report import write_session_report
+from mcp_glassbox.lint import KNOWN_PROTOCOL_VERSIONS
+from mcp_glassbox.schema import CheckRecord, default_home_dir, load_session_jsonl
+
+#: ``bug`` breaks the spec or the client; ``weak`` works but misleads the model.
+SEVERITIES = ("bug", "weak", "note")
+
+_WRONG_VALUE = {
+    "string": 12345,
+    "integer": "not-a-number",
+    "number": "not-a-number",
+    "boolean": "not-a-boolean",
+    "array": "not-an-array",
+    "object": "not-an-object",
+}
+
+#: Text a server sends when it hides the real reason a call failed.
+#: A successful-looking result whose text is really a failure.
+_ERROR_TEXT = re.compile(
+    r'"status"\s*:\s*[45]\d\d|\b(unauthori[sz]ed|forbidden|requires an api key|'
+    r"api key (is )?(missing|required|invalid)|traceback \(most recent call last\))",
+    re.IGNORECASE,
+)
+
+#: Startup failures that mean "configure me", not "I am broken".
+_NEEDS_CONFIG = re.compile(r"api[ _-]?key|token|credential|environment variable", re.IGNORECASE)
+
+
+#: The launcher (uvx, npx, a shell) failed before the server ran at all.
+_LAUNCH_FAILED = re.compile(
+    r"No solution found when resolving|npm (ERR!|error) code E404|command not found|"
+    r"No such file or directory",
+    re.IGNORECASE,
+)
+
+
+def _dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+_GENERIC_ERROR = re.compile(
+    r"^(an? )?(internal|unexpected|unknown) (server )?error|execution failed|"
+    r"^error( occurred)?\.?$|something went wrong",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class Finding:
+    id: str
+    severity: str
+    title: str
+    detail: str
+    tool: str | None = None
+    request: Any = None
+    response: Any = None
+
+    def to_check(self) -> CheckRecord:
+        status = {"bug": "fail", "weak": "warn"}.get(self.severity, "info")
+        evidence = {"severity": self.severity}
+        if self.tool:
+            evidence["tool"] = self.tool
+        if self.request is not None:
+            evidence["request"] = _clip(self.request)
+        if self.response is not None:
+            evidence["response"] = _clip(self.response)
+        return CheckRecord(
+            id=f"probe_{self.id}",
+            category="probe",
+            label=self.title,
+            status=status,
+            detail=self.detail,
+            evidence=evidence,
+        )
+
+
+@dataclass
+class ProbeReport:
+    command: list[str]
+    server: dict[str, Any] = field(default_factory=dict)
+    tools: int = 0
+    calls: int = 0
+    findings: list[Finding] = field(default_factory=list)
+    session_jsonl: str | None = None
+    session_html: str | None = None
+
+    def count(self, severity: str) -> int:
+        return sum(1 for f in self.findings if f.severity == severity)
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["summary"] = {s: self.count(s) for s in SEVERITIES}
+        return d
+
+
+def _clip(value: Any, limit: int = 600) -> Any:
+    text = json.dumps(value, default=str)
+    return value if len(text) <= limit else text[:limit] + "…"
+
+
+class _Client:
+    """Newline-delimited JSON-RPC over a child process, with per-request timeouts."""
+
+    def __init__(self, argv: list[str], env: dict[str, str]) -> None:
+        self.proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+            bufsize=0,
+        )
+        self.inbox: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        self.non_json: list[str] = []
+        self.stderr: list[str] = []
+        self.unsolicited: list[dict[str, Any]] = []
+        threading.Thread(target=self._read_stdout, daemon=True).start()
+        threading.Thread(target=self._read_stderr, daemon=True).start()
+        self._next = 1000
+
+    def _read_stdout(self) -> None:
+        assert self.proc.stdout is not None
+        for raw in self.proc.stdout:
+            line = raw.decode("utf-8", errors="replace").strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                self.non_json.append(line[:200])
+                continue
+            if isinstance(msg, dict):
+                self.inbox.put(msg)
+            else:
+                self.non_json.append(line[:200])
+        self.inbox.put(None)
+
+    def _read_stderr(self) -> None:
+        assert self.proc.stderr is not None
+        for raw in self.proc.stderr:
+            self.stderr.append(raw.decode("utf-8", errors="replace").rstrip())
+
+    def alive(self) -> bool:
+        return self.proc.poll() is None
+
+    def send(self, msg: dict[str, Any]) -> None:
+        assert self.proc.stdin is not None
+        self.proc.stdin.write((json.dumps(msg) + "\n").encode("utf-8"))
+        self.proc.stdin.flush()
+
+    def request(
+        self, method: str, params: Any = None, *, rid: Any = None, timeout: float = 30.0
+    ) -> dict[str, Any] | None:
+        """Send a request; return its response, or None on timeout or server exit."""
+        if rid is None:
+            self._next += 1
+            rid = self._next
+        msg: dict[str, Any] = {"jsonrpc": "2.0", "id": rid, "method": method}
+        if params is not None:
+            msg["params"] = params
+        try:
+            self.send(msg)
+        except (BrokenPipeError, OSError):
+            return None
+        deadline = time.monotonic() + timeout
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            try:
+                got = self.inbox.get(timeout=left)
+            except queue.Empty:
+                return None
+            if got is None:
+                self.inbox.put(None)
+                return None
+            if "method" in got:
+                self._answer_server(got)
+                continue
+            if got.get("id") == rid and type(got.get("id")) is type(rid):
+                return got
+            if str(got.get("id")) == str(rid):
+                # Same id, different JSON type: return it so the caller can flag it.
+                got["_glassbox_id_type_changed"] = True
+                return got
+            self.unsolicited.append(got)
+
+    def _answer_server(self, msg: dict[str, Any]) -> None:
+        """Server-to-client requests (ping, roots, sampling) get a minimal reply."""
+        if "id" not in msg:
+            return
+        method = msg.get("method")
+        if method == "ping":
+            reply: dict[str, Any] = {"jsonrpc": "2.0", "id": msg["id"], "result": {}}
+        elif method == "roots/list":
+            reply = {"jsonrpc": "2.0", "id": msg["id"], "result": {"roots": []}}
+        else:
+            reply = {
+                "jsonrpc": "2.0",
+                "id": msg["id"],
+                "error": {"code": -32601, "message": f"probe does not support {method}"},
+            }
+        try:
+            self.send(reply)
+        except OSError:
+            pass
+
+    def drain(self, seconds: float) -> list[dict[str, Any]]:
+        """Messages that arrive within ``seconds`` without being asked for."""
+        got: list[dict[str, Any]] = []
+        deadline = time.monotonic() + seconds
+        while (left := deadline - time.monotonic()) > 0:
+            try:
+                msg = self.inbox.get(timeout=left)
+            except queue.Empty:
+                break
+            if msg is None:
+                self.inbox.put(None)
+                break
+            if "method" in msg:
+                self._answer_server(msg)
+            else:
+                got.append(msg)
+        return got
+
+    def close(self) -> int:
+        try:
+            assert self.proc.stdin is not None
+            self.proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            return self.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.proc.terminate()
+            try:
+                return self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                return self.proc.wait()
+
+
+def _text_of(result: dict[str, Any]) -> str:
+    parts = []
+    for block in result.get("content") or []:
+        if isinstance(block, dict) and block.get("type") == "text":
+            parts.append(str(block.get("text") or ""))
+    return "\n".join(parts).strip()
+
+
+def _schema_type(prop: Any) -> str | None:
+    if not isinstance(prop, dict):
+        return None
+    t = prop.get("type")
+    if isinstance(t, list):
+        t = next((x for x in t if x != "null"), None)
+    if isinstance(t, str):
+        return t
+    for key in ("anyOf", "oneOf"):
+        for option in prop.get(key) or []:
+            found = _schema_type(option)
+            if found and found != "null":
+                return found
+    return None
+
+
+def _type_ok(value: Any, expected: str | None) -> bool:
+    checks = {
+        "string": lambda v: isinstance(v, str),
+        "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+        "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+        "boolean": lambda v: isinstance(v, bool),
+        "array": lambda v: isinstance(v, list),
+        "object": lambda v: isinstance(v, dict),
+        "null": lambda v: v is None,
+    }
+    return expected not in checks or checks[expected](value)
+
+
+class Prober:
+    def __init__(self, client: _Client, report: ProbeReport, timeout: float) -> None:
+        self.c = client
+        self.r = report
+        self.timeout = timeout
+
+    def add(self, fid: str, severity: str, title: str, detail: str, **kw: Any) -> None:
+        if any(f.id == fid for f in self.r.findings):
+            return
+        self.r.findings.append(Finding(fid, severity, title, detail, **kw))
+
+    def call(self, method: str, params: Any = None, **kw: Any) -> dict[str, Any] | None:
+        self.r.calls += 1
+        kw.setdefault("timeout", self.timeout)
+        return self.c.request(method, params, **kw)
+
+    def lost(self, what: str, request: Any) -> bool:
+        """Record a hang or a crash; True when the server can no longer be probed."""
+        if what == "initialize":
+            time.sleep(0.5)  # let the process exit and the stderr reader catch up
+        if not self.c.alive() and what == "initialize":
+            tail = [ln for ln in self.c.stderr if ln.strip() and "[mcp-glassbox]" not in ln]
+            text = "\n".join(tail[-8:])
+            if _LAUNCH_FAILED.search(text):
+                fid, sev, title = "launch_failed", "note", "Server could not be launched"
+            elif _NEEDS_CONFIG.search(text):
+                fid, sev, title = "startup_config", "note", "Server needs configuration"
+            else:
+                fid, sev, title = "startup_crash", "bug", "Server crashed on startup"
+            self.add(
+                fid,
+                sev,
+                title,
+                (
+                    " ".join(" ".join(tail[-4:]).split())
+                    if fid == "launch_failed"
+                    else next((ln for ln in reversed(tail) if _NEEDS_CONFIG.search(ln)), tail[-1])
+                    if tail
+                    else "The server exited before answering initialize."
+                )[:300],
+                response={"stderr_tail": tail[-8:]},
+            )
+            return True
+        if not self.c.alive():
+            self.add(
+                "server_crashed",
+                "bug",
+                "Server exited during a call",
+                f"The server process exited while answering {what}.",
+                request=request,
+                response={"stderr_tail": self.c.stderr[-5:]},
+            )
+            return True
+        self.add(
+            f"timeout_{len(self.r.findings)}",
+            "bug",
+            "Request never answered",
+            f"No response to {what} within {self.timeout:.0f} s; a client would hang.",
+            request=request,
+        )
+        return False
+
+    # -- handshake ---------------------------------------------------------
+
+    def handshake(self, startup_timeout: float) -> bool:
+        params = {
+            "protocolVersion": KNOWN_PROTOCOL_VERSIONS[-1],
+            "capabilities": {"roots": {"listChanged": False}},
+            "clientInfo": {"name": "mcp-glassbox-probe", "version": "1"},
+        }
+        resp = self.call("initialize", params, rid=0, timeout=startup_timeout)
+        if resp is None:
+            self.lost("initialize", params)
+            return False
+        if resp.get("_glassbox_id_type_changed"):
+            self.add(
+                "id_type_changed",
+                "bug",
+                "Response id has a different JSON type",
+                f"Request id 0 came back as {resp.get('id')!r}; JSON-RPC requires the same value.",
+            )
+        if "error" in resp:
+            self.add(
+                "initialize_error",
+                "bug",
+                "initialize failed",
+                f"The server rejected initialize: {resp['error']}",
+                request=params,
+                response=resp,
+            )
+            return False
+        result = resp.get("result") or {}
+        self.r.server = {
+            "name": (result.get("serverInfo") or {}).get("name"),
+            "version": (result.get("serverInfo") or {}).get("version"),
+            "protocolVersion": result.get("protocolVersion"),
+        }
+        if resp.get("jsonrpc") != "2.0":
+            self.add(
+                "jsonrpc_field",
+                "bug",
+                'Response missing "jsonrpc": "2.0"',
+                "Every JSON-RPC response must carry jsonrpc 2.0.",
+                response=resp,
+            )
+        if not isinstance(result.get("serverInfo"), dict) or not result["serverInfo"].get("name"):
+            self.add(
+                "server_info",
+                "bug",
+                "initialize result has no serverInfo.name",
+                "Clients use serverInfo to name the server; the spec requires it.",
+                response=result,
+            )
+        if not isinstance(result.get("capabilities"), dict):
+            self.add(
+                "capabilities",
+                "bug",
+                "initialize result has no capabilities object",
+                "The spec requires capabilities, even when empty.",
+                response=result,
+            )
+        if result.get("protocolVersion") not in KNOWN_PROTOCOL_VERSIONS:
+            self.add(
+                "protocol_version",
+                "bug",
+                "Unknown protocolVersion",
+                f"The server answered {result.get('protocolVersion')!r}.",
+                response=result,
+            )
+        self.c.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        return True
+
+    # -- JSON-RPC behaviour ------------------------------------------------
+
+    def rpc_checks(self) -> None:
+        resp = self.call("ping", rid="glassbox-string-id")
+        if resp is None:
+            self.lost("ping", {"method": "ping"})
+        elif resp.get("_glassbox_id_type_changed"):
+            self.add(
+                "string_id",
+                "bug",
+                "String request id echoed with a different type",
+                f"Sent id 'glassbox-string-id', got {resp.get('id')!r}.",
+                response=resp,
+            )
+        elif "error" in resp:
+            self.add(
+                "ping",
+                "bug",
+                "ping returned an error",
+                "Every MCP server must answer ping with an empty result.",
+                response=resp,
+            )
+
+        resp = self.call("glassbox/no_such_method", {})
+        if resp is None:
+            self.lost("an unknown method", {"method": "glassbox/no_such_method"})
+        elif "result" in resp:
+            self.add(
+                "unknown_method_ok",
+                "bug",
+                "Unknown method answered with success",
+                "A method the server does not implement must return error -32601.",
+                response=resp,
+            )
+        elif (resp.get("error") or {}).get("code") != -32601:
+            self.add(
+                "unknown_method_code",
+                "weak",
+                "Unknown method uses the wrong error code",
+                f"Expected -32601 (Method not found), got {(resp.get('error') or {}).get('code')}.",
+                response=resp,
+            )
+
+        self.c.send({"jsonrpc": "2.0", "method": "notifications/glassbox_unknown"})
+        stray = self.c.drain(1.0)
+        if stray:
+            self.add(
+                "notification_reply",
+                "bug",
+                "Server replied to a notification",
+                "Notifications have no id and must never get a response.",
+                response=stray[:3],
+            )
+
+    # -- tools ------------------------------------------------------------
+
+    def tools(self) -> list[dict[str, Any]]:
+        tools: list[dict[str, Any]] = []
+        cursor: str | None = None
+        for _ in range(50):
+            params = {"cursor": cursor} if cursor else {}
+            resp = self.call("tools/list", params)
+            if resp is None:
+                self.lost("tools/list", params)
+                return tools
+            if "error" in resp:
+                if not tools:
+                    self.add(
+                        "tools_list_error",
+                        "note",
+                        "tools/list returned an error",
+                        f"{resp['error']}",
+                        response=resp,
+                    )
+                return tools
+            result = resp.get("result") or {}
+            tools += [t for t in result.get("tools") or [] if isinstance(t, dict)]
+            cursor = result.get("nextCursor")
+            if not cursor:
+                break
+        self.r.tools = len(tools)
+        for tool in tools:
+            self._schema_checks(tool)
+        return tools
+
+    def _schema_checks(self, tool: dict[str, Any]) -> None:
+        name = str(tool.get("name"))
+        schema = tool.get("inputSchema")
+        if not isinstance(schema, dict):
+            return
+        props = schema.get("properties") or {}
+        required = schema.get("required") or []
+        if not isinstance(props, dict) or not isinstance(required, list):
+            self.add(
+                f"schema_shape_{name}",
+                "bug",
+                "inputSchema properties/required malformed",
+                f"{name}: properties must be an object and required a list.",
+                tool=name,
+            )
+            return
+        ghost = [r for r in required if r not in props]
+        if ghost and schema.get("additionalProperties") is not True:
+            self.add(
+                f"schema_required_{name}",
+                "bug",
+                "Required argument not described",
+                f"{name}: required {ghost} are not in properties, so the model cannot know their type.",
+                tool=name,
+            )
+        defaulted = [
+            r for r in required if isinstance(props.get(r), dict) and "default" in props[r]
+        ]
+        if defaulted:
+            self.add(
+                f"schema_required_default_{name}",
+                "weak",
+                "Required argument also has a default",
+                f"{name}: {defaulted[:5]} are required yet declare a default, so clients and "
+                "models are forced to send a value the server does not need.",
+                tool=name,
+            )
+        vague = [k for k, v in props.items() if isinstance(v, dict) and not v]
+        if vague:
+            self.add(
+                f"schema_untyped_{name}",
+                "note",
+                "Arguments without a schema",
+                f"{name}: {vague[:5]} accept anything, so the model must guess the type.",
+                tool=name,
+            )
+
+    def tool_calls(self, tools: list[dict[str, Any]]) -> None:
+        resp = self.call("tools/call", {"name": "glassbox_no_such_tool", "arguments": {}})
+        if resp is None:
+            if self.lost("a call to an unknown tool", {"name": "glassbox_no_such_tool"}):
+                return
+        elif "result" in resp and not (resp["result"] or {}).get("isError"):
+            self.add(
+                "unknown_tool_ok",
+                "bug",
+                "Unknown tool answered with success",
+                "Calling a tool that does not exist must fail (error -32602 or isError).",
+                response=resp,
+            )
+
+        for tool in tools:
+            if not self.c.alive():
+                return
+            name = str(tool.get("name"))
+            schema = _dict(tool.get("inputSchema"))
+            props = _dict(schema.get("properties"))
+            required = [r for r in schema.get("required") or [] if isinstance(r, str)]
+            ann = _dict(tool.get("annotations"))
+            read_only = ann.get("readOnlyHint") is True
+            # A required argument with a default is reported by _schema_checks;
+            # a server that then fills it in is behaving as its schema implies.
+            strict = [
+                r
+                for r in required
+                if not (isinstance(props.get(r), dict) and "default" in props[r])
+            ]
+            if strict:
+                self._bad_call(name, {}, strict, "missing")
+                typed = {
+                    r: _WRONG_VALUE[t]
+                    for r in required
+                    if (t := _schema_type(props.get(r))) in _WRONG_VALUE
+                }
+                if read_only and typed:
+                    self._bad_call(name, typed, list(typed), "wrong_type")
+            elif read_only:
+                self._good_call(tool)
+
+    def _bad_call(self, name: str, args: dict[str, Any], about: list[str], kind: str) -> None:
+        params = {"name": name, "arguments": args}
+        resp = self.call("tools/call", params)
+        what = "missing required arguments" if kind == "missing" else "wrong-typed arguments"
+        if resp is None:
+            self.lost(f"{name} with {what}", params)
+            return
+        if "error" in resp:
+            message = str((resp["error"] or {}).get("message") or "")
+            if not any(a in message for a in about):
+                self.add(
+                    f"{kind}_vague_{name}",
+                    "weak",
+                    "Validation error does not name the argument",
+                    f"{name} with {what}: {message[:160]!r} never mentions {about[:3]}.",
+                    tool=name,
+                    request=params,
+                    response=resp,
+                )
+            return
+        result = resp.get("result") or {}
+        text = _text_of(result)
+        if not result.get("isError") and _ERROR_TEXT.search(text):
+            self.add(
+                f"error_as_success_{name}",
+                "bug",
+                "Failure reported as success",
+                f"{name} returned isError=false, but the text is a failure: {text[:160]!r}. "
+                "Clients and models treat this as a result, and the call was never validated "
+                f"({what} reached the backend).",
+                tool=name,
+                request=params,
+                response=result,
+            )
+        elif not result.get("isError"):
+            self.add(
+                f"{kind}_accepted_{name}",
+                "bug",
+                f"Tool accepted {what}",
+                f"{name} returned success for {args}; it should report which argument is wrong. "
+                f"Reply: {text[:160]!r}",
+                tool=name,
+                request=params,
+                response=result,
+            )
+        elif _GENERIC_ERROR.search(text) or not any(a in text for a in about):
+            self.add(
+                f"{kind}_vague_{name}",
+                "weak",
+                "Error hides what was wrong",
+                f"{name} with {what} said {text[:160]!r}, which never names {about[:3]}, "
+                "so the model cannot correct the call.",
+                tool=name,
+                request=params,
+                response=result,
+            )
+
+    def _good_call(self, tool: dict[str, Any]) -> None:
+        name = str(tool.get("name"))
+        params = {"name": name, "arguments": {}}
+        resp = self.call("tools/call", params)
+        if resp is None:
+            self.lost(f"{name} with no arguments", params)
+            return
+        result = resp.get("result")
+        if not isinstance(result, dict):
+            return
+        if "content" not in result and "structuredContent" not in result:
+            self.add(
+                f"no_content_{name}",
+                "bug",
+                "Result has no content",
+                f"{name}: a tool result needs content (or structuredContent).",
+                tool=name,
+                response=result,
+            )
+        out = tool.get("outputSchema")
+        if not isinstance(out, dict) or result.get("isError"):
+            return
+        sc = result.get("structuredContent")
+        if not isinstance(sc, dict):
+            self.add(
+                f"structured_missing_{name}",
+                "bug",
+                "outputSchema declared but no structuredContent",
+                f"{name} declares an outputSchema, so the spec requires structuredContent.",
+                tool=name,
+                response=result,
+            )
+            return
+        oprops = _dict(out.get("properties"))
+        missing = [k for k in out.get("required") or [] if k not in sc]
+        wrong = [
+            k for k, v in sc.items() if k in oprops and not _type_ok(v, _schema_type(oprops[k]))
+        ]
+        if missing or wrong:
+            self.add(
+                f"structured_mismatch_{name}",
+                "bug",
+                "structuredContent does not match outputSchema",
+                f"{name}: missing {missing[:5]}, wrong type {wrong[:5]}.",
+                tool=name,
+                response=sc,
+            )
+
+
+def run_probe(
+    command: list[str],
+    *,
+    trace_dir: Path | str | None = None,
+    timeout: float = 30.0,
+    startup_timeout: float = 120.0,
+) -> ProbeReport:
+    """Probe a stdio server under ``wrap`` and attach the findings to its session."""
+    root = Path(trace_dir) if trace_dir else default_home_dir()
+    report = ProbeReport(command=list(command))
+    env = {**os.environ, "MCP_GLASSBOX_PROMPT": "mcp-glassbox probe: " + " ".join(command)}
+    argv = [sys.executable, "-m", "mcp_glassbox.cli", "--trace-dir", str(root), "wrap", "--"]
+    client = _Client(argv + list(command), env)
+    prober = Prober(client, report, timeout)
+    try:
+        if prober.handshake(startup_timeout) and client.alive():
+            prober.rpc_checks()
+            tools = prober.tools()
+            prober.tool_calls(tools)
+    finally:
+        client.close()
+    if client.non_json:
+        report.findings.insert(
+            0,
+            Finding(
+                "stdout_pollution",
+                "bug",
+                "Non-JSON text on stdout",
+                "stdout is the protocol channel; logs must go to stderr. First line: "
+                f"{client.non_json[0]!r}",
+            ),
+        )
+    _attach(report, client.stderr, root)
+    return report
+
+
+def _attach(report: ProbeReport, stderr: list[str], root: Path) -> None:
+    uri = next((ln.split("trace ready: ", 1)[1] for ln in stderr if "trace ready: " in ln), "")
+    if not uri:
+        return
+    html = Path(uri.removeprefix("file://"))
+    jsonl = html.with_suffix(".jsonl")
+    if not jsonl.is_file():
+        return
+    with open(jsonl, "a", encoding="utf-8") as fh:
+        for f in report.findings:
+            fh.write(
+                json.dumps({"event": "preflight_check", "data": f.to_check().to_dict()}) + "\n"
+            )
+    session = load_session_jsonl(jsonl)
+    html_path, _ = write_session_report(session, root)
+    report.session_jsonl = str(jsonl)
+    report.session_html = str(html_path)
+
+
+def format_report(report: ProbeReport) -> str:
+    s = report.server
+    lines = [
+        f"{s.get('name') or '?'} {s.get('version') or ''} (MCP {s.get('protocolVersion') or '?'}): "
+        f"{report.tools} tool(s), {report.calls} probe call(s)",
+    ]
+    order = {sev: i for i, sev in enumerate(SEVERITIES)}
+    for f in sorted(report.findings, key=lambda f: order.get(f.severity, 9)):
+        where = f"[{f.tool}] " if f.tool else ""
+        lines.append(f"  {f.severity.upper():4} {where}{f.title}: {f.detail}")
+    if not report.findings:
+        lines.append("  no findings")
+    summary = ", ".join(f"{report.count(s)} {s}" for s in SEVERITIES)
+    lines.append(f"Summary: {summary}")
+    if report.session_html:
+        lines.append(f"Report: {Path(report.session_html).resolve().as_uri()}")
+    return "\n".join(lines)
