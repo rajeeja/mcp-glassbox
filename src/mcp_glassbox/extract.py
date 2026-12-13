@@ -9,11 +9,19 @@ pluggable extractors (:mod:`mcp_glassbox.extractors`).
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from mcp_glassbox.extractors import ToolCallContext, active_extractors
 from mcp_glassbox.extractors.base import upsert_preflight as _upsert_preflight
-from mcp_glassbox.schema import CheckRecord, TraceSession, TraceStep, summarize_payload
+from mcp_glassbox.lint import apply_tool_lint, lint_protocol_version, lint_tool_result
+from mcp_glassbox.schema import (
+    _SECRET_KEY_RE,
+    CheckRecord,
+    TraceSession,
+    TraceStep,
+    summarize_payload,
+)
 from mcp_glassbox.textutil import clean_error_message, short_name
 
 
@@ -120,9 +128,12 @@ def extract_initialize(
             "client_version": session.client_version,
         },
     )
-    step.checks.extend([live_chk, ver_chk])
-    _upsert_preflight(session, live_chk)
-    _upsert_preflight(session, ver_chk)
+    proto_chk = lint_protocol_version(
+        str((params or {}).get("protocolVersion") or ""), session.protocol_version
+    )
+    step.checks.extend([live_chk, ver_chk, proto_chk])
+    for chk in (live_chk, ver_chk, proto_chk):
+        _upsert_preflight(session, chk)
 
 
 def extract_tools_list(
@@ -155,6 +166,12 @@ def extract_tools_list(
             }
         )
     session.tool_catalog = catalog
+    for chk in apply_tool_lint(session, tools if isinstance(tools, list) else []):
+        step.checks.append(chk)
+        _upsert_preflight(session, chk)
+        if chk.status == "warn" and step.status == "ok":
+            step.status = "warning"
+            step.reasoning.append(f"{chk.label}: {chk.detail}")
     schema_bytes = len(json.dumps(tools).encode("utf-8"))
     step.summary = f"Discovered {len(names)} tools ({schema_bytes:,} bytes of JSON Schema)"
     step.llm_decision = {
@@ -231,7 +248,7 @@ def _smart_tool_title(tool_name: str, arguments: dict[str, Any]) -> str:
                 break
     if not bits:
         for v in arguments.values():
-            if isinstance(v, str) and v and len(v) <= 40:
+            if isinstance(v, str) and v and len(v) <= 40 and v != "<redacted>":
                 bits.append(short_name(v))
                 break
     if not bits:
@@ -336,9 +353,20 @@ def _is_retry_of(prev: TraceStep, step: TraceStep) -> bool:
     for k in _TITLE_KEYS:
         if k in prev.arguments and prev.arguments.get(k) != step.arguments.get(k):
             return False
+    if prev.arguments == step.arguments:
+        return False
     shared = set(prev.arguments) & set(step.arguments)
     same = [k for k in shared if prev.arguments.get(k) == step.arguments.get(k)]
-    return bool(same) and prev.arguments != step.arguments
+    if same:
+        return True
+    # The failure message named the value the next call used ("use id 'n-2'").
+    told = f"{prev.error or ''} {prev.summary or ''} {' '.join(prev.reasoning)}"
+    for k in shared:
+        new = step.arguments.get(k)
+        if isinstance(new, str) and len(new) >= 2 and new != prev.arguments.get(k):
+            if re.search(rf"(?<![\w-]){re.escape(new)}(?![\w-])", told):
+                return True
+    return False
 
 
 def _link_retry(session: TraceSession, step: TraceStep) -> None:
@@ -431,6 +459,10 @@ def extract_tool_call(
     Generic MCP semantics run first; registered extractors then add
     server-specific mechanics (see :mod:`mcp_glassbox.extractors`).
     """
+    # Secret-keyed values must not surface in titles, summaries or plugins either.
+    arguments = {
+        k: ("<redacted>" if _SECRET_KEY_RE.search(str(k)) else v) for k, v in arguments.items()
+    }
     step.arguments = summarize_payload(arguments)
     if step.tool_name:
         step.title = _smart_tool_title(step.tool_name, arguments)
@@ -480,6 +512,12 @@ def extract_tool_call(
             ctx.compact.setdefault("lines", text.count("\n") + 1)
         step.result_summary = summarize_payload(ctx.compact)
         step.raw_result_excerpt = summarize_payload(result) if isinstance(result, dict) else {}
+
+    for problem in lint_tool_result(step.tool_name or "", result):
+        step.warning_codes.append("result_lint")
+        step.reasoning.append(f"Result check: {problem}.")
+        if step.status == "ok":
+            step.status = "warning"
 
     _link_retry(session, step)
 

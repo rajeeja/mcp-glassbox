@@ -21,7 +21,9 @@ _SECRET_KEY_RE = re.compile(
 _UUID_RE = re.compile(
     r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
 )
-_HOME_PATH_RE = re.compile(r"(/Users/[^/\s\"']+|/home/[^/\s\"']+)")
+_HOME_PATH_RE = re.compile(
+    r"(/Users/[^/\s\"']+|/home/[^/\s\"']+|\b[A-Za-z]:(?:\\\\|\\|/)Users(?:\\\\|\\|/)[^\\/\s\"']+)"
+)
 
 
 def utc_now_iso() -> str:
@@ -226,8 +228,17 @@ class TraceSession:
         }
         return self.summary
 
-    def to_dict(self) -> dict[str, Any]:
-        self.recompute_summary()
+    def meta_dict(self) -> dict[str, Any]:
+        """Everything except checks, steps and the derived summary."""
+        return {
+            k: v
+            for k, v in self.to_dict(include_records=False).items()
+            if k not in ("preflight_checks", "steps", "summary")
+        }
+
+    def to_dict(self, *, include_records: bool = True) -> dict[str, Any]:
+        if include_records:
+            self.recompute_summary()
         return {
             "schema_version": self.schema_version,
             "session_id": self.session_id,
@@ -246,8 +257,10 @@ class TraceSession:
             "available_tools": list(self.available_tools),
             "tool_catalog": list(self.tool_catalog),
             "environment": dict(self.environment),
-            "preflight_checks": [c.to_dict() for c in self.preflight_checks],
-            "steps": [s.to_dict() for s in self.steps],
+            "preflight_checks": (
+                [c.to_dict() for c in self.preflight_checks] if include_records else []
+            ),
+            "steps": [s.to_dict() for s in self.steps] if include_records else [],
             "summary": dict(self.summary),
         }
 

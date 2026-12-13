@@ -1,0 +1,29 @@
+name: Bug report
+description: Something recorded, rendered or proxied incorrectly
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce
+      description: The command you ran (for example `mcp-glassbox wrap -- ...`) and the MCP client you used.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versions
+      description: Output of `mcp-glassbox --version` or `pip show mcp-glassbox`, plus OS and Python version.
+    validations:
+      required: true
+  - type: textarea
+    id: bundle
+    attributes:
+      label: Redacted trace (optional)
+      description: "`mcp-glassbox export-bundle latest --redact --redact-uuids -o bug.json`. Please review it before attaching."

@@ -1,4 +1,4 @@
-"""mcp-glassbox: Local-first HTML Glassbox debugger & query history for MCP servers."""
+"""mcp-glassbox: a local flight recorder for MCP servers."""
 
 from __future__ import annotations
 

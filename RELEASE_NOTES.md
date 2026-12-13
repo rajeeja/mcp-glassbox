@@ -29,6 +29,15 @@ This project stands on work by others, and we used all of these while building i
 - **[OpenTelemetry](https://opentelemetry.io)** and the GenAI semantic conventions gave us
   a span model that others already understand, so Glassbox can export OTLP instead of
   inventing a format.
+- **[mcp-shark](https://github.com/mcp-shark/mcp-shark)**,
+  **[Reticle](https://github.com/LabTerminal/mcp-reticle)** and
+  **[MCPSpy](https://github.com/alex-ilgayev/mcpspy)** showed what a live, packet-level
+  view of MCP traffic should feel like, and MCPSpy showed it can be done without touching
+  the client at all. Our live-refreshing report came from using them.
+- **VCR-style recorders** for HTTP and MCP test suites gave us the idea for `replay`:
+  a recording should double as a mock server.
+- Published **tool-poisoning research** (hidden `<IMPORTANT>` instructions, "rug pull"
+  description changes) shaped the passive security checks.
 - **[Langfuse](https://langfuse.com)**, **[Braintrust](https://www.braintrust.dev)** and
   similar platforms set the bar for what an LLM trace should show, and they are the right
   tools for teams running hosted servers at scale. Glassbox exports to them rather than
@@ -51,20 +60,31 @@ This project stands on work by others, and we used all of these while building i
 
 ## What is in 0.1.0
 
-- `mcp-glassbox wrap -- <server command>` records a stdio server with no code changes.
-- `proxy-http` records Streamable HTTP and SSE servers.
+- `mcp-glassbox wrap -- <server command>` records a stdio server with no code changes;
+  `install` edits Claude Desktop, Cursor, VS Code, OpenCode or Claude Code configs to do
+  it for you, with a backup, `--dry-run` and `--uninstall`.
+- `proxy-http` records Streamable HTTP servers, streaming SSE through as it arrives,
+  with session ids, protocol version and `401`/`403` auth challenges in the report.
+  Authorization and cookie values are never stored.
 - Server notifications, progress (folded into the call it belongs to), cancellations,
   and server-to-client requests such as sampling, elicitation and roots are recorded.
+- Reports refresh themselves while a session is live.
+- Passive checks: protocol revision, malformed tool definitions, tool-poisoning signs,
+  tool definitions that change mid-session, and tool output that addresses the model.
+- A full wire log per session, which powers `replay` (serve a recording as an offline
+  mock server), `export-bundle --har`, and `check` (exit non-zero for CI).
 - SQLite history across sessions, with `list`, `history`, `diff`, `annotate` and a
   local `ui`.
 - `export-bundle` writes path-redacted JSON or OTLP for attaching to an issue.
 - A small Python SDK for servers that want to add their own checks and remote hops.
+- Runs on macOS, Linux and Windows; recording adds well under a millisecond per call.
 
 ## Known limits
 
 - When calls are scripted rather than chosen by a model, "the assistant asked for" is
   inferred from the call itself.
 - Retry linking is a heuristic based on the tool name and the preceding refusal.
+- Replay matches tool calls on exact arguments.
 - The final answer is only shown if the client passes it in (`annotate`).
 - Servers that return plain text get thinner reports than ones that return structured
   results.

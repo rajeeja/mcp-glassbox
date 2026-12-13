@@ -141,12 +141,20 @@ class TraceRecorder:
         trace_dir: Path | str | None = None,
         session_id: str | None = None,
         auto_render: bool = True,
+        render_interval: float = 1.0,
     ) -> None:
         self.trace_dir = Path(trace_dir) if trace_dir is not None else default_trace_dir()
         self.auto_render = auto_render
+        self.render_interval = render_interval
         self._lock = threading.RLock()
         self._seq = 0
         self._written_checks: dict[str, str] = {}
+        self._written_meta = ""
+        self._fh: Any = None
+        self._render_due = threading.Event()
+        self._render_lock = threading.Lock()
+        self._render_thread: threading.Thread | None = None
+        self._closed = False
         self.session = TraceSession(
             session_id=session_id or new_id("sess"),
             transport=transport,
@@ -167,19 +175,22 @@ class TraceRecorder:
 
     def _append_event(self, event: str, data: dict[str, Any]) -> None:
         with self._lock:
-            with open(self.jsonl_path, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps({"event": event, "data": data}, sort_keys=True) + "\n")
+            if self._fh is None or self._fh.closed:
+                self._fh = open(self.jsonl_path, "a", encoding="utf-8")
+            # Flushed per event, so the log survives a crash and live readers see it.
+            self._fh.write(json.dumps({"event": event, "data": data}, sort_keys=True) + "\n")
+            self._fh.flush()
 
     def _append_meta(self) -> None:
-        meta = {
-            k: v
-            for k, v in self.session.to_dict().items()
-            if k not in ("preflight_checks", "steps")
-        }
+        meta = self.session.meta_dict()
         # Never clobber a prompt/answer attached out-of-band (e.g. `mcp-glassbox annotate`).
         for key in ("user_prompt", "final_answer"):
             if not meta.get(key):
                 meta.pop(key, None)
+        fingerprint = json.dumps(meta, sort_keys=True, default=str)
+        if fingerprint == self._written_meta:
+            return
+        self._written_meta = fingerprint
         self._append_event("session_meta", meta)
 
     def _sync_preflight_checks_locked(self) -> None:
@@ -214,16 +225,14 @@ class TraceRecorder:
         with self._lock:
             self.session.user_prompt = prompt.strip()
             self._append_meta()
-            if self.auto_render:
-                write_session_report(self.session, self.trace_dir)
+            self._schedule_render()
 
     def set_answer(self, answer: str) -> None:
         """Record the assistant's final answer to the user (closes the prompt → answer story)."""
         with self._lock:
             self.session.final_answer = answer.strip()
             self._append_meta()
-            if self.auto_render:
-                write_session_report(self.session, self.trace_dir)
+            self._schedule_render()
 
     def add_preflight_check(self, check: CheckRecord) -> CheckRecord:
         with self._lock:
@@ -234,8 +243,7 @@ class TraceRecorder:
             else:
                 self.session.preflight_checks.append(check)
             self._sync_preflight_checks_locked()
-            if self.auto_render:
-                write_session_report(self.session, self.trace_dir)
+            self._schedule_render()
         return check
 
     def check(
@@ -273,8 +281,7 @@ class TraceRecorder:
             self._sync_preflight_checks_locked()
             self._append_event("step", step.to_dict())
             self._append_meta()
-            if self.auto_render:
-                write_session_report(self.session, self.trace_dir)
+            self._schedule_render()
         return step
 
     def commit_step(self, step: TraceStep) -> TraceStep:
@@ -289,8 +296,7 @@ class TraceRecorder:
             self._sync_preflight_checks_locked()
             self._append_event("step", step.to_dict())
             self._append_meta()
-            if self.auto_render:
-                write_session_report(self.session, self.trace_dir)
+            self._schedule_render()
         return step
 
     @contextmanager
@@ -361,13 +367,50 @@ class TraceRecorder:
             handle.note(f"Dispatched via {backend} to {venue}.")
             yield handle
 
+    def _schedule_render(self) -> None:
+        """Re-render the report soon, off the caller's thread.
+
+        Rendering rewrites the whole HTML page and history index, which grows
+        with the session; doing it per step would stall the proxied traffic.
+        """
+        if not self.auto_render or self._closed:
+            return
+        self._render_due.set()
+        if self._render_thread is None:
+            self._render_thread = threading.Thread(
+                target=self._render_loop, name="mcp-glassbox-render", daemon=True
+            )
+            self._render_thread.start()
+
+    def _render_loop(self) -> None:
+        while not self._closed:
+            if not self._render_due.wait(timeout=0.5):
+                continue
+            time.sleep(self.render_interval)
+            self._render_due.clear()
+            try:
+                with self._lock:
+                    if self._closed:
+                        return
+                    snapshot = TraceSession.from_dict(self.session.to_dict())
+                # Rendering is the slow part; the proxy keeps recording meanwhile.
+                with self._render_lock:
+                    if not self._closed:
+                        write_session_report(snapshot, self.trace_dir)
+            except Exception:  # a report bug must never break the session
+                pass
+
     def finalize(self) -> Path:
         with self._lock:
+            self._closed = True
             self._merge_external_annotations()
             self.session.ended_at = utc_now_iso()
             self._sync_preflight_checks_locked()
             self._append_meta()
-            html_path, _ = write_session_report(self.session, self.trace_dir)
+            if self._fh is not None:
+                self._fh.close()
+            with self._render_lock:
+                html_path, _ = write_session_report(self.session, self.trace_dir)
             return html_path
 
     def __enter__(self) -> "TraceRecorder":

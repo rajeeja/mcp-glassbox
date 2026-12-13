@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import html
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -219,6 +220,12 @@ body {
   z-index: 20;
 }
 .brand { display: flex; align-items: center; gap: 10px; }
+.live-badge {
+  color: #fff; background: #d33; border-radius: 999px; padding: 3px 10px;
+  font-size: 12px; font-weight: 700; letter-spacing: .04em; align-self: center;
+  animation: live-pulse 1.6s ease-in-out infinite;
+}
+@keyframes live-pulse { 50% { opacity: .55; } }
 .brand-badge {
   background: linear-gradient(135deg, var(--blue), var(--purple));
   color: #fff;
@@ -1572,13 +1579,61 @@ document.getElementById("search-input").addEventListener("input", e => {
   renderTimeline();
 });
 
+// Live sessions: the proxy rewrites this file as traffic arrives, and file://
+// pages cannot fetch themselves, so reload while keeping the reader's place.
+const LIVE_KEY = `glassbox-live-${DATA.session_id}`;
+// A crashed proxy never writes ended_at; stop once the page stops changing.
+const RENDERED_AT = window.__MCP_GLASSBOX_RENDERED_AT__ || 0;
+const IS_LIVE = !DATA.ended_at && Date.now() - RENDERED_AT * 1000 < 10 * 60 * 1000;
+let liveRestored = false;
+try {
+  const saved = JSON.parse(sessionStorage.getItem(LIVE_KEY) || "null");
+  if (saved) {
+    activeFilter = saved.filter || "all";
+    searchQuery = saved.search || "";
+    showSetup = Boolean(saved.setup);
+    for (const id of saved.collapsed || []) collapsedSteps.add(id);
+    document.getElementById("search-input").value = searchQuery;
+    document.getElementById("toggle-setup").checked = showSetup;
+    document.querySelectorAll(".filter-btn").forEach(
+      b => b.classList.toggle("active", b.dataset.filter === activeFilter));
+    liveRestored = true;
+    window.__glassboxScroll = saved.scroll || 0;
+    window.__glassboxFollow = saved.follow;
+  }
+} catch (e) { /* storage unavailable: start fresh */ }
+
 renderHero();
 renderPreflight();
 renderSetupStrip();
 renderStepMap();
-initAccordionDefaults();
+if (!liveRestored) initAccordionDefaults();
 renderTimeline();
 renderAppendix();
+
+if (liveRestored) {
+  const atEnd = window.__glassboxFollow;
+  window.scrollTo(0, atEnd ? document.body.scrollHeight : window.__glassboxScroll);
+}
+if (IS_LIVE) {
+  const badge = document.getElementById("live-badge");
+  if (badge) badge.hidden = false;
+  setInterval(() => {
+    const active = document.activeElement;
+    if (active && active.id === "search-input" && Date.now() - (window.__glassboxTyped || 0) < 1500) return;
+    if (document.querySelector("details[open].keep-open-while-live")) return;
+    const follow = window.innerHeight + window.scrollY >= document.body.scrollHeight - 40;
+    sessionStorage.setItem(LIVE_KEY, JSON.stringify({
+      filter: activeFilter, search: searchQuery, setup: showSetup,
+      collapsed: [...collapsedSteps], scroll: window.scrollY, follow,
+    }));
+    location.reload();
+  }, 2000);
+  document.getElementById("search-input").addEventListener(
+    "input", () => { window.__glassboxTyped = Date.now(); });
+} else {
+  try { sessionStorage.removeItem(LIVE_KEY); } catch (e) { /* ignore */ }
+}
 """
 
 _INDEX_JS = r"""
@@ -1785,6 +1840,7 @@ def render_session_html(
       </div>
     </div>
     <div class="actions">
+      <span id="live-badge" class="live-badge" hidden title="Session still running; this page refreshes itself">● LIVE</span>
       {back_btn}
       <button id="btn-export-redacted" title="Home paths and secrets stripped — safe for GitHub issues">Export Redacted JSON</button>
       <button id="btn-export-raw">Raw JSON</button>
@@ -1832,6 +1888,7 @@ def render_session_html(
     window.__MCP_GLASSBOX__ = {_safe_json_for_script(data)};
     window.__MCP_GLASSBOX_REDACTED__ = {_safe_json_for_script(redacted)};
     window.__MCP_GLASSBOX_GOAL__ = {_safe_json_for_script(inferred_goal)};
+    window.__MCP_GLASSBOX_RENDERED_AT__ = {time.time():.0f};
     {_SESSION_JS}
   </script>
 </body>

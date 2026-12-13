@@ -260,7 +260,7 @@ for raw in sys.stdin:
 
 
 def test_cli_demo_list_history_and_export(tmp_path: Path, capsys) -> None:
-    assert main(["--trace-dir", str(tmp_path), "demo"]) == 0
+    assert main(["--trace-dir", str(tmp_path), "demo", "hpc"]) == 0
     out = capsys.readouterr().out
     assert "file://" in out
 

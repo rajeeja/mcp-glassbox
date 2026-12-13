@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "mcp-glassbox"
 version = "0.1.0"
-description = "Local-first HTML Glassbox debugger & history archive for MCP servers — see every LLM decision, preflight check, version/endpoint probe, remote HPC hop, and tool-call mechanic."
+description = "Local flight recorder for MCP servers: readable HTML reports, history, passive security checks, replay and HAR/OTLP export."
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.12"

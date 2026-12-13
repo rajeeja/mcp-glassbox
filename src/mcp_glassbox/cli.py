@@ -9,13 +9,16 @@ import webbrowser
 from pathlib import Path
 
 from mcp_glassbox.demo import create_demo_trace
+from mcp_glassbox.demo_generic import create_generic_demo
 from mcp_glassbox.diff import diff_sessions, render_diff_html, resolve_session_input
 from mcp_glassbox.history import HistoryStore
 from mcp_glassbox.html_report import rebuild_index, render_session_html, write_session_report
+from mcp_glassbox.install import add_install_parser
 from mcp_glassbox.proxy_http import run_http_proxy
 from mcp_glassbox.proxy_stdio import run_stdio_proxy
 from mcp_glassbox.schema import default_home_dir, load_session_jsonl, redact_session
 from mcp_glassbox.viewer import serve_ui
+from mcp_glassbox.wire import read_wire, serve_replay, to_har, wire_path_for
 
 
 def _cmd_wrap(args: argparse.Namespace) -> int:
@@ -59,10 +62,36 @@ def _cmd_ui(args: argparse.Namespace) -> int:
     )
 
 
+def _session_path(ref: str, root: Path) -> Path | None:
+    """A session ``.jsonl`` from a path, a session id, or ``latest``."""
+    if ref == "latest":
+        sessions = root / "sessions"
+        found = [p for p in sessions.glob("*.jsonl")] if sessions.is_dir() else []
+        return max(found, key=lambda p: p.stat().st_mtime) if found else None
+    p = Path(ref)
+    if p.is_file():
+        return p
+    cand = root / "sessions" / f"{ref}.jsonl"
+    return cand if cand.is_file() else None
+
+
+def _root(args: argparse.Namespace) -> Path:
+    return Path(args.trace_dir) if args.trace_dir else default_home_dir()
+
+
 def _cmd_export_bundle(args: argparse.Namespace) -> int:
-    jsonl = Path(args.jsonl)
+    jsonl = _session_path(args.jsonl, _root(args))
+    if jsonl is None:
+        print(f"Session not found: {args.jsonl}", file=sys.stderr)
+        return 2
     session = load_session_jsonl(jsonl)
-    if args.otlp:
+    if args.har:
+        wire = wire_path_for(jsonl)
+        if not wire.is_file():
+            print(f"No wire log for this session ({wire.name}); HAR needs one.", file=sys.stderr)
+            return 2
+        payload = to_har(session, read_wire(wire))
+    elif args.otlp:
         payload = session.to_otlp()
     elif args.redact:
         payload = redact_session(session, redact_uuids=args.redact_uuids)
@@ -77,8 +106,55 @@ def _cmd_export_bundle(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_replay(args: argparse.Namespace) -> int:
+    jsonl = _session_path(args.session, _root(args))
+    if jsonl is None:
+        print(f"Session not found: {args.session}", file=sys.stderr)
+        return 2
+    wire = wire_path_for(jsonl)
+    if not wire.is_file():
+        print(f"No wire log for this session ({wire.name}); record it again.", file=sys.stderr)
+        return 2
+    return serve_replay(read_wire(wire))
+
+
+_SEVERITY = {"error": 2, "warn": 1}
+
+
+def _cmd_check(args: argparse.Namespace) -> int:
+    """Exit non-zero when a recorded session has problems, for CI."""
+    jsonl = _session_path(args.session, _root(args))
+    if jsonl is None:
+        print(f"Session not found: {args.session}", file=sys.stderr)
+        return 2
+    session = load_session_jsonl(jsonl)
+    threshold = _SEVERITY[args.fail_on]
+    problems: list[tuple[int, str]] = []
+    for chk in session.preflight_checks:
+        if chk.status == "fail":
+            problems.append((2, f"check {chk.id}: {chk.detail}"))
+        elif chk.status == "warn":
+            problems.append((1, f"check {chk.id}: {chk.detail}"))
+    for step in session.steps:
+        if step.status == "error":
+            problems.append((2, f"step {step.seq} {step.title}: {step.error or step.summary}"))
+        elif step.status in ("warning", "refusal"):
+            problems.append((1, f"step {step.seq} {step.title}: {step.status} {step.summary}"))
+    bad = [msg for level, msg in problems if level >= threshold]
+    for level, msg in problems:
+        print(("FAIL " if level >= threshold else "note ") + msg[:300])
+    print(
+        f"{session.session_id}: {len(session.steps)} step(s), "
+        f"{len(bad)} problem(s) at --fail-on {args.fail_on}"
+    )
+    return 1 if bad else 0
+
+
 def _cmd_demo(args: argparse.Namespace) -> int:
-    jsonl, html_path = create_demo_trace(trace_dir=args.trace_dir)
+    if args.scenario == "hpc":
+        jsonl, html_path = create_demo_trace(trace_dir=args.trace_dir)
+    else:
+        jsonl, html_path = create_generic_demo(trace_dir=args.trace_dir)
     uri = html_path.resolve().as_uri()
     print(f"Demo flight log: {jsonl}")
     print(f"Demo HTML trace: {html_path}")
@@ -207,13 +283,16 @@ def _cmd_history(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="mcp-glassbox",
-        description="Local-first HTML Glassbox debugger & history archive for MCP servers.",
+        description="Local flight recorder for MCP servers.",
     )
     p.add_argument(
         "--trace-dir",
         default=None,
         help="Directory for sessions, SQLite history & HTML reports (default: ~/.mcp_glassbox).",
     )
+    from mcp_glassbox import __version__
+
+    p.add_argument("--version", action="version", version=f"mcp-glassbox {__version__}")
     sub = p.add_subparsers(dest="subcommand", required=True)
 
     wrap = sub.add_parser("wrap", help="Wrap any stdio MCP server and trace its traffic.")
@@ -240,14 +319,41 @@ def build_parser() -> argparse.ArgumentParser:
     ui.set_defaults(func=_cmd_ui)
 
     exp = sub.add_parser("export-bundle", help="Export a session as redacted JSON or OTLP.")
-    exp.add_argument("jsonl", help="Path to session .jsonl file.")
+    exp.add_argument("jsonl", help="Session .jsonl path, session id, or 'latest'.")
     exp.add_argument("-o", "--output", default=None)
     exp.add_argument("--redact", action="store_true", help="Strip home paths and secrets.")
     exp.add_argument("--redact-uuids", action="store_true", help="Also redact UUIDs/Compute IDs.")
     exp.add_argument("--otlp", action="store_true", help="Export as OpenTelemetry OTLP JSON.")
+    exp.add_argument("--har", action="store_true", help="Export the wire log as HAR 1.2.")
     exp.set_defaults(func=_cmd_export_bundle)
 
-    demo = sub.add_parser("demo", help="Generate a sample UXarray + Chrysalis HTML trace.")
+    rep = sub.add_parser(
+        "replay", help="Serve a recorded session as a stdio MCP server (offline mock)."
+    )
+    rep.add_argument("session", help="Session .jsonl path, session id, or 'latest'.")
+    rep.set_defaults(func=_cmd_replay)
+
+    chk = sub.add_parser("check", help="Exit 1 if a recorded session has problems (for CI).")
+    chk.add_argument("session", help="Session .jsonl path, session id, or 'latest'.")
+    chk.add_argument(
+        "--fail-on",
+        choices=sorted(_SEVERITY),
+        default="error",
+        help="error: failed checks and errored steps; warn: also warnings and refusals.",
+    )
+    chk.set_defaults(func=_cmd_check)
+
+    add_install_parser(sub)
+
+    demo = sub.add_parser("demo", help="Record a sample session and print its report link.")
+    demo.add_argument(
+        "scenario",
+        nargs="?",
+        choices=["notes", "hpc"],
+        default="notes",
+        help="notes: real recording of a small built-in server (default); "
+        "hpc: scripted UXarray + HPC remote-hop example.",
+    )
     demo.add_argument("--open", action="store_true", help="Open demo HTML in browser.")
     demo.set_defaults(func=_cmd_demo)
 

@@ -24,7 +24,8 @@ from mcp_glassbox.extract import extract_initialize, extract_tool_call, extract_
 from mcp_glassbox.probes import run_preflight_probes
 from mcp_glassbox.recorder import TraceRecorder
 from mcp_glassbox.schema import CheckRecord, TraceStep, new_id, summarize_payload, utc_now_iso
-from mcp_glassbox.textutil import clean_error_message
+from mcp_glassbox.textutil import clean_error_message, stop_on_signals
+from mcp_glassbox.wire import WireLog, wire_path_for
 
 
 @dataclass
@@ -163,6 +164,7 @@ def run_stdio_proxy(
         return 1
 
     spawn_ms = round((time.perf_counter() - t_spawn) * 1000.0, 2)
+    wire = WireLog(wire_path_for(recorder.jsonl_path))
     spawn_chk = CheckRecord(
         id="process_spawn",
         category="server_liveness",
@@ -451,14 +453,16 @@ def run_stdio_proxy(
                 line = sys.stdin.buffer.readline()
                 if not line:
                     break
+                # Forward first: recording must never delay or break traffic.
+                proc.stdin.write(line)
+                proc.stdin.flush()
                 try:
                     decoded = json.loads(line.decode("utf-8"))
                     if isinstance(decoded, dict):
+                        wire.write("c2s", decoded)
                         _handle_client_message(decoded)
                 except Exception:
                     pass
-                proc.stdin.write(line)
-                proc.stdin.flush()
         except BrokenPipeError:
             pass
         finally:
@@ -474,14 +478,15 @@ def run_stdio_proxy(
                 line = proc.stdout.readline()
                 if not line:
                     break
+                sys.stdout.buffer.write(line)
+                sys.stdout.buffer.flush()
                 try:
                     decoded = json.loads(line.decode("utf-8"))
                     if isinstance(decoded, dict):
+                        wire.write("s2c", decoded)
                         _handle_server_message(decoded)
                 except Exception:
                     pass
-                sys.stdout.buffer.write(line)
-                sys.stdout.buffer.flush()
         except BrokenPipeError:
             pass
 
@@ -505,12 +510,35 @@ def run_stdio_proxy(
     for t in threads:
         t.start()
 
-    rc = proc.wait()
+    restore = stop_on_signals()
+    try:
+        rc = proc.wait()
+    except KeyboardInterrupt:
+        # Stopped by the client (SIGTERM) or Ctrl-C: stop the server, keep the trace.
+        proc.terminate()
+        try:
+            rc = proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            rc = proc.wait()
+    finally:
+        restore()
     for t in threads[1:]:
         t.join(timeout=2.0)
 
+    wire.close()
     if stderr_lines:
         recorder.session.environment["server_stderr_tail"] = stderr_lines[-20:]
+    if rc != 0:
+        tail = "; ".join(line for line in stderr_lines[-3:] if line.strip())
+        recorder.check(
+            "process_exit",
+            "server_liveness",
+            "Server Process Exit",
+            "fail" if rc > 0 else "warn",
+            f"Server exited with code {rc}" + (f": {tail}" if tail else ""),
+            evidence={"returncode": rc, "stderr_tail": stderr_lines[-20:]},
+        )
     html_path = recorder.finalize()
     uri = html_path.resolve().as_uri()
     print(f"[mcp-glassbox] HTML trace ready: {uri}", file=sys.stderr)

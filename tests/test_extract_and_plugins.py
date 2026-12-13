@@ -126,6 +126,18 @@ def test_retry_not_linked_for_different_file_or_operation() -> None:
     assert other_stat.caused_by_step_id is None
 
 
+def test_retry_linked_when_error_named_the_new_value() -> None:
+    sess = TraceSession(session_id="s", transport="stdio")
+    _call(sess, "read_note", {"id": "q"}, _text("No note 'q'. Try 'n-2'.", is_error=True))
+    fixed = _call(sess, "read_note", {"id": "n-2"}, _text("ok"))
+    assert fixed.caused_by_step_id is not None
+    # A value that only appears inside a longer token is not a suggestion.
+    sess2 = TraceSession(session_id="s2", transport="stdio")
+    _call(sess2, "read_note", {"id": "q"}, _text("No note 'q'; see n-22.", is_error=True))
+    other = _call(sess2, "read_note", {"id": "n-2"}, _text("ok"))
+    assert other.caused_by_step_id is None
+
+
 def test_image_artifacts_never_land_in_jsonl(tmp_path: Path) -> None:
     rec = TraceRecorder(trace_dir=tmp_path, auto_render=False)
     step = TraceStep(
@@ -141,7 +153,7 @@ def test_image_artifacts_never_land_in_jsonl(tmp_path: Path) -> None:
     extract_tool_call(rec.session, step, {"kind": "field"}, result, None)
     rec.add_step(step)
     rec.finalize()
-    assert PNG not in rec.jsonl_path.read_text()
+    assert PNG not in rec.jsonl_path.read_text(encoding="utf-8")
     files = list((tmp_path / "artifacts" / rec.session.session_id).iterdir())
     assert len(files) == 1 and files[0].suffix == ".png"
     loaded = load_session_jsonl(rec.jsonl_path)
@@ -205,7 +217,7 @@ def test_annotate_survives_finalize_and_is_searchable(tmp_path: Path, capsys) ->
     loaded = load_session_jsonl(rec.jsonl_path)
     assert loaded.final_answer == "01:00 next day"
     assert loaded.user_prompt.startswith("What time")
-    assert "01:00 next day" in rec.html_path.read_text()
+    assert "01:00 next day" in rec.html_path.read_text(encoding="utf-8")
     store = HistoryStore(tmp_path)
     assert store.list_sessions(query="tokyo")
 
@@ -237,7 +249,7 @@ def test_diff_sessions_and_cli(tmp_path: Path, capsys) -> None:
         )
         == 0
     )
-    assert out.exists() and "<html" in out.read_text().lower()
+    assert out.exists() and "<html" in out.read_text(encoding="utf-8").lower()
 
 
 def test_prune_missing(tmp_path: Path) -> None:
@@ -291,9 +303,10 @@ def test_preflight_only_reads_uxarray_config_for_uxarray(tmp_path: Path, monkeyp
     for var in ("MCP_GLASSBOX_CONFIG", "MCP_TRACE_CONFIG", "UXARRAY_MCP_CONFIG"):
         monkeypatch.delenv(var, raising=False)
     cfg = tmp_path / "config.yaml"
-    cfg.write_text("hpc: {}\n")
+    cfg.write_text("hpc: {}\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     monkeypatch.setenv("UXARRAY_MCP_CONFIG", str(cfg))
     assert discover_config_files(uxarray=False) == []
     assert discover_config_files(uxarray=True) == [cfg]
