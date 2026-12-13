@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 import signal
 import threading
-from collections.abc import Callable
 from typing import Any
 
 UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -40,34 +39,45 @@ def short_name(val: Any) -> str:
     return s[:32] + ("…" if len(s) > 32 else "")
 
 
-def stop_on_signals() -> Callable[[], None]:
-    """Turn SIGTERM (and an inherited ignored SIGINT) into ``KeyboardInterrupt``.
+class StopSignals:
+    """Turn SIGTERM (and SIGINT/SIGBREAK) into ``KeyboardInterrupt``.
 
     MCP clients stop servers with SIGTERM; without this the proxy dies before it
-    can write the final report. Returns a function that restores the old handlers.
-    Only works from the main thread; elsewhere it does nothing.
+    can write the final report. Install it before setup starts so an early
+    signal is not lost; until :meth:`arm` is called a signal is only remembered,
+    and ``arm()`` raises it then. Does nothing off the main thread.
     """
-    if threading.current_thread() is not threading.main_thread():
-        return lambda: None
 
-    def _raise(signum: int, frame: Any) -> None:
-        raise KeyboardInterrupt
+    def __init__(self) -> None:
+        self._armed = False
+        self._pending = False
+        self._saved: dict[int, Any] = {}
+        if threading.current_thread() is not threading.main_thread():
+            return
+        for name in ("SIGTERM", "SIGINT", "SIGBREAK"):
+            sig = getattr(signal, name, None)
+            if sig is None:
+                continue
+            try:
+                self._saved[sig] = signal.signal(sig, self._handle)
+            except (OSError, ValueError):
+                continue
 
-    saved: dict[int, Any] = {}
-    for name in ("SIGTERM", "SIGINT", "SIGBREAK"):
-        sig = getattr(signal, name, None)
-        if sig is None:
-            continue
-        try:
-            saved[sig] = signal.signal(sig, _raise)
-        except (OSError, ValueError):
-            continue
+    def _handle(self, signum: int, frame: Any) -> None:
+        if self._armed:
+            raise KeyboardInterrupt
+        self._pending = True
 
-    def restore() -> None:
-        for sig, handler in saved.items():
+    def arm(self) -> None:
+        self._armed = True
+        if self._pending:
+            raise KeyboardInterrupt
+
+    def restore(self) -> None:
+        self._armed = False
+        for sig, handler in self._saved.items():
             try:
                 signal.signal(sig, handler)
             except (OSError, ValueError):
                 pass
-
-    return restore
+        self._saved.clear()

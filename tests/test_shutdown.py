@@ -41,7 +41,6 @@ def test_wrap_finalizes_trace_on_sigterm(tmp_path: Path) -> None:
         stderr=subprocess.PIPE,
     )
     _wait_for(lambda: any((trace / "sessions").glob("*.jsonl")) if trace.exists() else False)
-    time.sleep(0.5)
     proc.send_signal(signal.SIGTERM)
     proc.wait(timeout=15)
     s = _session(trace)
@@ -59,7 +58,6 @@ def test_http_proxy_finalizes_trace_on_sigterm(tmp_path: Path) -> None:
         text=True,
     )
     _wait_for(lambda: any((trace / "sessions").glob("*.jsonl")) if trace.exists() else False)
-    time.sleep(0.5)
     proc.send_signal(signal.SIGTERM)
     _, err = proc.communicate(timeout=15)
     assert proc.returncode == 0, err

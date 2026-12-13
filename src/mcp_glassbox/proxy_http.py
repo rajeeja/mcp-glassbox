@@ -28,7 +28,7 @@ from mcp_glassbox.extract import extract_initialize, extract_tool_call, extract_
 from mcp_glassbox.probes import run_preflight_probes
 from mcp_glassbox.recorder import TraceRecorder
 from mcp_glassbox.schema import TraceStep, new_id, summarize_payload, utc_now_iso
-from mcp_glassbox.textutil import stop_on_signals
+from mcp_glassbox.textutil import StopSignals
 from mcp_glassbox.wire import WireLog, wire_path_for
 
 UPSTREAM_TIMEOUT_S = 120.0
@@ -819,7 +819,12 @@ def run_http_proxy(
     trace_dir: Path | str | None = None,
 ) -> int:
     """Start an HTTP reverse proxy that traces Streamable-HTTP MCP traffic."""
-    httpd = create_http_proxy(upstream, host=host, port=port, trace_dir=trace_dir)
+    stop = StopSignals()
+    try:
+        httpd = create_http_proxy(upstream, host=host, port=port, trace_dir=trace_dir)
+    except BaseException:
+        stop.restore()
+        raise
     recorder = httpd.recorder
     print(
         f"[mcp-glassbox] HTTP proxy listening on {httpd.url} → {httpd.upstream_base}",
@@ -829,8 +834,8 @@ def run_http_proxy(
         f"[mcp-glassbox] Live HTML trace: {recorder.html_path.resolve().as_uri()}",
         file=sys.stderr,
     )
-    restore = stop_on_signals()
     try:
+        stop.arm()
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
@@ -838,5 +843,5 @@ def run_http_proxy(
         httpd.server_close()
         httpd.state.wire.close()
         recorder.finalize()
-        restore()
+        stop.restore()
     return 0

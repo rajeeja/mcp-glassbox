@@ -24,7 +24,7 @@ from mcp_glassbox.extract import extract_initialize, extract_tool_call, extract_
 from mcp_glassbox.probes import run_preflight_probes
 from mcp_glassbox.recorder import TraceRecorder
 from mcp_glassbox.schema import CheckRecord, TraceStep, new_id, summarize_payload, utc_now_iso
-from mcp_glassbox.textutil import clean_error_message, stop_on_signals
+from mcp_glassbox.textutil import StopSignals, clean_error_message
 from mcp_glassbox.wire import WireLog, wire_path_for
 
 
@@ -126,6 +126,20 @@ def run_stdio_proxy(
     if not command:
         raise ValueError("A server command is required after `--`.")
 
+    stop = StopSignals()
+    try:
+        return _run_stdio_proxy(command, stop, trace_dir=trace_dir, open_browser=open_browser)
+    finally:
+        stop.restore()
+
+
+def _run_stdio_proxy(
+    command: list[str],
+    stop: StopSignals,
+    *,
+    trace_dir: Path | str | None,
+    open_browser: bool,
+) -> int:
     recorder = TraceRecorder(
         server_name=_guess_server_name(command),
         transport="stdio",
@@ -510,8 +524,8 @@ def run_stdio_proxy(
     for t in threads:
         t.start()
 
-    restore = stop_on_signals()
     try:
+        stop.arm()
         rc = proc.wait()
     except KeyboardInterrupt:
         # Stopped by the client (SIGTERM) or Ctrl-C: stop the server, keep the trace.
@@ -522,7 +536,7 @@ def run_stdio_proxy(
             proc.kill()
             rc = proc.wait()
     finally:
-        restore()
+        stop.restore()
     for t in threads[1:]:
         t.join(timeout=2.0)
 
