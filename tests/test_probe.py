@@ -124,7 +124,9 @@ def test_broken_server_findings_and_recorded_session(tmp_path: Path) -> None:
     session = load_session_jsonl(Path(report.session_jsonl))
     probe_checks = {c.id for c in session.preflight_checks if c.category == "probe"}
     assert "probe_error_as_success_fetch" in probe_checks
-    assert Path(report.session_html).read_text().count("Failure reported as success")
+    assert (
+        Path(report.session_html).read_text(encoding="utf-8").count("Failure reported as success")
+    )
 
 
 def test_startup_crash_and_missing_config_are_told_apart(tmp_path: Path) -> None:
