@@ -87,8 +87,10 @@ mcp-glassbox probe --json --fail-on weak -- npx -y @playwright/mcp
 `probe` starts the server under `wrap`, acts as a client and sends the requests
 a careless model or client would: unknown methods and tools, calls with required
 arguments missing, and (only for tools marked `readOnlyHint`) wrong argument
-types. It never calls a tool with valid arguments, so nothing is written or
-fetched on your behalf.
+types. Read-only tools with no strictly required arguments are also called once
+with `{}` to check the result shape; that call can fetch data. Missing-argument
+calls rely on the server validating before it acts, so probe servers against
+test accounts, not production credentials.
 
 It reports **bugs** (crash on startup, logs on stdout, wrong JSON-RPC error
 codes, replies to notifications, failures returned as `isError: false`,

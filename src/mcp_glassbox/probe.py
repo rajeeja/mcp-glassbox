@@ -30,7 +30,12 @@ from urllib.request import url2pathname
 
 from mcp_glassbox.html_report import write_session_report
 from mcp_glassbox.lint import KNOWN_PROTOCOL_VERSIONS
-from mcp_glassbox.schema import CheckRecord, default_home_dir, load_session_jsonl
+from mcp_glassbox.schema import (
+    CheckRecord,
+    default_home_dir,
+    load_session_jsonl,
+    summarize_payload,
+)
 
 #: ``bug`` breaks the spec or the client; ``weak`` works but misleads the model.
 SEVERITIES = ("bug", "weak", "note")
@@ -123,9 +128,8 @@ class ProbeReport:
         return d
 
 
-def _clip(value: Any, limit: int = 600) -> Any:
-    text = json.dumps(value, default=str)
-    return value if len(text) <= limit else text[:limit] + "…"
+def _clip(value: Any) -> Any:
+    return summarize_payload(value, max_depth=5, max_str=300)
 
 
 class _Client:
@@ -264,7 +268,8 @@ class _Client:
         except subprocess.TimeoutExpired:
             self.proc.terminate()
             try:
-                return self.proc.wait(timeout=5)
+                # wrap gives the server 5 s after SIGTERM, then finalizes the trace.
+                return self.proc.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 return self.proc.wait()
@@ -278,19 +283,35 @@ def _text_of(result: dict[str, Any]) -> str:
     return "\n".join(parts).strip()
 
 
-def _schema_type(prop: Any) -> str | None:
+def _schema_types(prop: Any) -> set[str] | None:
+    """Every JSON type the schema allows, or None when any value may be valid."""
     if not isinstance(prop, dict):
         return None
     t = prop.get("type")
-    if isinstance(t, list):
-        t = next((x for x in t if x != "null"), None)
     if isinstance(t, str):
-        return t
-    for key in ("anyOf", "oneOf"):
-        for option in prop.get(key) or []:
-            found = _schema_type(option)
-            if found and found != "null":
-                return found
+        return {t}
+    if isinstance(t, list) and all(isinstance(x, str) for x in t):
+        return set(t)
+    options = (prop.get("anyOf") or []) + (prop.get("oneOf") or [])
+    if not options:
+        return None
+    found: set[str] = set()
+    for option in options:
+        sub = _schema_types(option)
+        if sub is None:
+            return None
+        found |= sub
+    return found
+
+
+def _wrong_value(prop: Any) -> Any:
+    """A value no branch of the schema accepts, or None when there is none."""
+    allowed = _schema_types(prop)
+    if not allowed or "null" in allowed or not allowed <= set(_WRONG_VALUE):
+        return None
+    for value in (12345, "not-a-number", "not-an-array", "not-an-object", 3.5):
+        if not any(_type_ok(value, t) for t in allowed):
+            return value
     return None
 
 
@@ -305,6 +326,11 @@ def _type_ok(value: Any, expected: str | None) -> bool:
         "null": lambda v: v is None,
     }
     return expected not in checks or checks[expected](value)
+
+
+def _matches(value: Any, prop: Any) -> bool:
+    allowed = _schema_types(prop)
+    return allowed is None or any(_type_ok(value, t) for t in allowed)
 
 
 class Prober:
@@ -330,7 +356,10 @@ class Prober:
         if not self.c.alive() and what == "initialize":
             tail = [ln for ln in self.c.stderr if ln.strip() and "[mcp-glassbox]" not in ln]
             text = "\n".join(tail[-8:])
-            if _LAUNCH_FAILED.search(text):
+            spawn_failed = any("trace saved: " in ln for ln in self.c.stderr)
+            if spawn_failed and not tail:
+                tail = [f"Could not start {' '.join(self.r.command)}"]
+            if spawn_failed or _LAUNCH_FAILED.search(text):
                 fid, sev, title = "launch_failed", "note", "Server could not be launched"
             elif _NEEDS_CONFIG.search(text):
                 fid, sev, title = "startup_config", "note", "Server needs configuration"
@@ -388,6 +417,15 @@ class Prober:
                 "Response id has a different JSON type",
                 f"Request id 0 came back as {resp.get('id')!r}; JSON-RPC requires the same value.",
             )
+        if not isinstance(resp.get("result"), dict) and "error" not in resp:
+            self.add(
+                "initialize_shape",
+                "bug",
+                "initialize result is not an object",
+                f"Got result {resp.get('result')!r}.",
+                response=resp,
+            )
+            return False
         if "error" in resp:
             self.add(
                 "initialize_error",
@@ -398,10 +436,11 @@ class Prober:
                 response=resp,
             )
             return False
-        result = resp.get("result") or {}
+        result = _dict(resp.get("result"))
+        info = _dict(result.get("serverInfo"))
         self.r.server = {
-            "name": (result.get("serverInfo") or {}).get("name"),
-            "version": (result.get("serverInfo") or {}).get("version"),
+            "name": info.get("name"),
+            "version": info.get("version"),
             "protocolVersion": result.get("protocolVersion"),
         }
         if resp.get("jsonrpc") != "2.0":
@@ -412,7 +451,7 @@ class Prober:
                 "Every JSON-RPC response must carry jsonrpc 2.0.",
                 response=resp,
             )
-        if not isinstance(result.get("serverInfo"), dict) or not result["serverInfo"].get("name"):
+        if not info.get("name"):
             self.add(
                 "server_info",
                 "bug",
@@ -436,7 +475,10 @@ class Prober:
                 f"The server answered {result.get('protocolVersion')!r}.",
                 response=result,
             )
-        self.c.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        try:
+            self.c.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        except OSError:
+            return False
         return True
 
     # -- JSON-RPC behaviour ------------------------------------------------
@@ -444,7 +486,8 @@ class Prober:
     def rpc_checks(self) -> None:
         resp = self.call("ping", rid="glassbox-string-id")
         if resp is None:
-            self.lost("ping", {"method": "ping"})
+            if self.lost("ping", {"method": "ping"}):
+                return
         elif resp.get("_glassbox_id_type_changed"):
             self.add(
                 "string_id",
@@ -464,7 +507,8 @@ class Prober:
 
         resp = self.call("glassbox/no_such_method", {})
         if resp is None:
-            self.lost("an unknown method", {"method": "glassbox/no_such_method"})
+            if self.lost("an unknown method", {"method": "glassbox/no_such_method"}):
+                return
         elif "result" in resp:
             self.add(
                 "unknown_method_ok",
@@ -473,16 +517,19 @@ class Prober:
                 "A method the server does not implement must return error -32601.",
                 response=resp,
             )
-        elif (resp.get("error") or {}).get("code") != -32601:
+        elif _dict(resp.get("error")).get("code") != -32601:
             self.add(
                 "unknown_method_code",
-                "weak",
+                "bug",
                 "Unknown method uses the wrong error code",
-                f"Expected -32601 (Method not found), got {(resp.get('error') or {}).get('code')}.",
+                f"Expected -32601 (Method not found), got {_dict(resp.get('error')).get('code')}.",
                 response=resp,
             )
 
-        self.c.send({"jsonrpc": "2.0", "method": "notifications/glassbox_unknown"})
+        try:
+            self.c.send({"jsonrpc": "2.0", "method": "notifications/glassbox_unknown"})
+        except OSError:
+            return
         stray = self.c.drain(1.0)
         if stray:
             self.add(
@@ -514,8 +561,18 @@ class Prober:
                         response=resp,
                     )
                 return tools
-            result = resp.get("result") or {}
-            tools += [t for t in result.get("tools") or [] if isinstance(t, dict)]
+            result = _dict(resp.get("result"))
+            listed = result.get("tools")
+            if not isinstance(listed, list):
+                self.add(
+                    "tools_list_shape",
+                    "bug",
+                    "tools/list result has no tools array",
+                    f"Got {resp.get('result')!r}"[:300],
+                    response=resp,
+                )
+                return tools
+            tools += [t for t in listed if isinstance(t, dict)]
             cursor = result.get("nextCursor")
             if not cursor:
                 break
@@ -576,7 +633,7 @@ class Prober:
         if resp is None:
             if self.lost("a call to an unknown tool", {"name": "glassbox_no_such_tool"}):
                 return
-        elif "result" in resp and not (resp["result"] or {}).get("isError"):
+        elif "result" in resp and not _dict(resp["result"]).get("isError"):
             self.add(
                 "unknown_tool_ok",
                 "bug",
@@ -603,11 +660,7 @@ class Prober:
             ]
             if strict:
                 self._bad_call(name, {}, strict, "missing")
-                typed = {
-                    r: _WRONG_VALUE[t]
-                    for r in required
-                    if (t := _schema_type(props.get(r))) in _WRONG_VALUE
-                }
+                typed = {r: v for r in required if (v := _wrong_value(props.get(r))) is not None}
                 if read_only and typed:
                     self._bad_call(name, typed, list(typed), "wrong_type")
             elif read_only:
@@ -621,7 +674,7 @@ class Prober:
             self.lost(f"{name} with {what}", params)
             return
         if "error" in resp:
-            message = str((resp["error"] or {}).get("message") or "")
+            message = str(_dict(resp["error"]).get("message") or "")
             if not any(a in message for a in about):
                 self.add(
                     f"{kind}_vague_{name}",
@@ -633,7 +686,7 @@ class Prober:
                     response=resp,
                 )
             return
-        result = resp.get("result") or {}
+        result = _dict(resp.get("result"))
         text = _text_of(result)
         if not result.get("isError") and _ERROR_TEXT.search(text):
             self.add(
@@ -680,6 +733,18 @@ class Prober:
         result = resp.get("result")
         if not isinstance(result, dict):
             return
+        text = _text_of(result)
+        if not result.get("isError") and _ERROR_TEXT.search(text):
+            self.add(
+                f"error_as_success_{name}",
+                "bug",
+                "Failure reported as success",
+                f"{name} returned isError=false, but the text is a failure: {text[:160]!r}.",
+                tool=name,
+                request=params,
+                response=result,
+            )
+            return
         if "content" not in result and "structuredContent" not in result:
             self.add(
                 f"no_content_{name}",
@@ -705,9 +770,7 @@ class Prober:
             return
         oprops = _dict(out.get("properties"))
         missing = [k for k in out.get("required") or [] if k not in sc]
-        wrong = [
-            k for k, v in sc.items() if k in oprops and not _type_ok(v, _schema_type(oprops[k]))
-        ]
+        wrong = [k for k, v in sc.items() if k in oprops and not _matches(v, oprops[k])]
         if missing or wrong:
             self.add(
                 f"structured_mismatch_{name}",
@@ -756,7 +819,8 @@ def run_probe(
 
 
 def _attach(report: ProbeReport, stderr: list[str], root: Path) -> None:
-    uri = next((ln.split("trace ready: ", 1)[1] for ln in stderr if "trace ready: " in ln), "")
+    marks = ("trace ready: ", "trace saved: ")
+    uri = next((ln.split(m, 1)[1] for ln in stderr for m in marks if m in ln), "")
     if not uri:
         return
     parsed = urlparse(uri.strip())

@@ -161,7 +161,6 @@ def test_wrap_keeps_exit_code_when_server_exits_first(tmp_path: Path) -> None:
     # The server quits while the client still holds stdin open; wrap used to
     # abort with "_enter_buffered_busy" (rc 134) instead of passing rc through.
     import subprocess
-    import time
 
     server = tmp_path / "quit.py"
     server.write_text("import sys\nsys.stdin.readline()\nsys.exit(3)\n")
@@ -184,9 +183,12 @@ def test_wrap_keeps_exit_code_when_server_exits_first(tmp_path: Path) -> None:
     assert proc.stdin is not None
     proc.stdin.write(b'{"jsonrpc":"2.0","id":1,"method":"ping"}\n')
     proc.stdin.flush()
-    time.sleep(0.5)
-    _, err = proc.communicate(timeout=30)
-    assert proc.returncode == 3, err.decode()
+    # Wait with stdin still open: closing it first would hide the original abort.
+    rc = proc.wait(timeout=60)
+    assert proc.stderr is not None
+    err = proc.stderr.read()
+    proc.stdin.close()
+    assert rc == 3, err.decode()
     assert b"Fatal Python error" not in err
 
 
@@ -198,3 +200,32 @@ def test_launcher_failure_is_not_blamed_on_the_server(tmp_path: Path) -> None:
     )
     report = run_probe([sys.executable, str(launcher)], trace_dir=tmp_path / "gb")
     assert [(f.id, f.severity) for f in report.findings] == [("launch_failed", "note")]
+
+
+def test_unions_and_malformed_results(tmp_path: Path) -> None:
+    from mcp_glassbox.probe import _matches, _wrong_value
+
+    assert _wrong_value({"type": ["string", "integer"]}) == 3.5
+    assert _wrong_value({"type": ["string", "null"]}) is None
+    assert _wrong_value({"anyOf": [{"type": "string"}, {}]}) is None
+    assert _matches(None, {"type": ["string", "null"]})
+    assert not _matches(5, {"anyOf": [{"type": "string"}, {"type": "null"}]})
+
+    server = tmp_path / "shape.py"
+    server.write_text(
+        "import json, sys\n"
+        "for raw in sys.stdin:\n"
+        "    m = json.loads(raw)\n"
+        "    if 'id' in m:\n"
+        "        print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': True}), flush=True)\n"
+    )
+    report = run_probe([sys.executable, str(server)], trace_dir=tmp_path / "gb", timeout=5)
+    assert [f.id for f in report.findings] == ["initialize_shape"]
+    assert report.session_jsonl
+
+
+def test_secret_keys_are_redacted_in_evidence() -> None:
+    from mcp_glassbox.probe import Finding
+
+    check = Finding("x", "bug", "t", "d", response={"api_key": "sk-123", "ok": 1}).to_check()
+    assert check.evidence["response"] == {"api_key": "<redacted>", "ok": 1}
