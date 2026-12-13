@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mcp-glassbox"
+version = "0.1.0"
+description = "Local-first HTML Glassbox debugger & history archive for MCP servers — see every LLM decision, preflight check, version/endpoint probe, remote HPC hop, and tool-call mechanic."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+authors = [{ name = "Rajeev Jain" }]
+keywords = ["mcp", "model-context-protocol", "debugger", "observability", "tracing", "hpc", "llm"]
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.9",
+    "mypy>=1.14",
+]
+
+[project.scripts]
+mcp-glassbox = "mcp_glassbox.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mcp_glassbox"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = false
+warn_unused_ignores = true
+disallow_untyped_defs = true
+files = ["src/mcp_glassbox"]
