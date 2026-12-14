@@ -77,6 +77,29 @@ clear JSON-RPC error instead of a hang.
 **Check** turns a recording into a CI gate: failed preflight checks and errored
 steps fail by default; `--fail-on warn` also fails on warnings and refusals.
 
+## Probe a server
+
+```bash
+mcp-glassbox probe -- uvx mcp-server-time
+mcp-glassbox probe --json --fail-on weak -- npx -y @playwright/mcp
+```
+
+`probe` starts the server under `wrap`, acts as a client and sends the requests
+a careless model or client would: unknown methods and tools, calls with required
+arguments missing, and (only for tools marked `readOnlyHint`) wrong argument
+types. Read-only tools with no strictly required arguments are also called once
+with `{}` to check the result shape; that call can fetch data. Missing-argument
+calls rely on the server validating before it acts, so probe servers against
+test accounts, not production credentials.
+
+It reports **bugs** (crash on startup, logs on stdout, wrong JSON-RPC error
+codes, replies to notifications, failures returned as `isError: false`,
+`structuredContent` that breaks `outputSchema`, hangs) and **weak spots**
+(validation errors that do not name the bad argument, required arguments that
+also declare a default). Findings are added to the recorded session, so the
+HTML report, `check` and `export-bundle` carry them. Exit code is 1 when a
+finding at or above `--fail-on` (default `bug`) is present.
+
 ## What the checks look for
 
 Checks are passive: they read traffic that already happened and never send

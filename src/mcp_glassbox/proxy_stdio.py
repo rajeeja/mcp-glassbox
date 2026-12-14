@@ -18,7 +18,7 @@ import time
 import webbrowser
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from mcp_glassbox.extract import extract_initialize, extract_tool_call, extract_tools_list
 from mcp_glassbox.probes import run_preflight_probes
@@ -38,6 +38,26 @@ class _PendingRequest:
     tool_name: str | None = None
     progress_token: str | None = None
     progress: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _raw_lines(fd: int) -> Iterator[bytes]:
+    """Lines from a file descriptor via ``os.read``.
+
+    ``sys.stdin.buffer`` takes a lock that a daemon thread still holds when the
+    server exits first, and the interpreter then aborts at shutdown ("could not
+    acquire lock for <stdin>"), replacing the server's exit code with 134.
+    """
+    pending = b""
+    while True:
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            break
+        pending += chunk
+        *lines, pending = pending.split(b"\n")
+        for line in lines:
+            yield line + b"\n"
+    if pending:
+        yield pending
 
 
 def _phase_for_method(method: str) -> tuple[str, str, str]:
@@ -463,10 +483,7 @@ def _run_stdio_proxy(
     def _pump_stdin() -> None:
         assert proc.stdin is not None
         try:
-            while True:
-                line = sys.stdin.buffer.readline()
-                if not line:
-                    break
+            for line in _raw_lines(sys.stdin.fileno()):
                 # Forward first: recording must never delay or break traffic.
                 proc.stdin.write(line)
                 proc.stdin.flush()

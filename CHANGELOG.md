@@ -4,6 +4,17 @@ All notable changes to this project are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- `probe` command: drives a server as a client with unknown methods, missing and
+  wrong-typed arguments, and records protocol bugs and weak validation errors as
+  findings in the session.
+
+### Fixed
+- `wrap` no longer aborts with "Fatal Python error: _enter_buffered_busy" when the
+  server exits while stdin is still open; the server's exit code is passed through.
+
 ## [0.1.0] - 2026-12-13
 
 First release. See [RELEASE_NOTES.md](RELEASE_NOTES.md) for the background.

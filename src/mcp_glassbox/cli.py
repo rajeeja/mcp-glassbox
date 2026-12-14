@@ -150,6 +150,32 @@ def _cmd_check(args: argparse.Namespace) -> int:
     return 1 if bad else 0
 
 
+def _cmd_probe(args: argparse.Namespace) -> int:
+    """Send a server the calls that usually break it; exit 1 on bugs (or on weak, if asked)."""
+    from mcp_glassbox.probe import format_report, run_probe
+
+    command = list(args.command)
+    if command and command[0] == "--":
+        command = command[1:]
+    if not command:
+        print("Usage: mcp-glassbox probe -- <server command>", file=sys.stderr)
+        return 2
+    report = run_probe(
+        command,
+        trace_dir=args.trace_dir,
+        timeout=args.timeout,
+        startup_timeout=args.startup_timeout,
+    )
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2, default=str))
+    else:
+        print(format_report(report))
+    failing = ("bug",) if args.fail_on == "bug" else ("bug", "weak")
+    if args.fail_on == "never":
+        return 0
+    return 1 if any(f.severity in failing for f in report.findings) else 0
+
+
 def _cmd_demo(args: argparse.Namespace) -> int:
     if args.scenario == "hpc":
         jsonl, html_path = create_demo_trace(trace_dir=args.trace_dir)
@@ -342,6 +368,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="error: failed checks and errored steps; warn: also warnings and refusals.",
     )
     chk.set_defaults(func=_cmd_check)
+
+    prb = sub.add_parser(
+        "probe", help="Send a stdio server malformed calls and report spec and error-handling bugs."
+    )
+    prb.add_argument("--timeout", type=float, default=30.0, help="Seconds to wait per call.")
+    prb.add_argument(
+        "--startup-timeout", type=float, default=120.0, help="Seconds to wait for initialize."
+    )
+    prb.add_argument("--json", action="store_true", help="Print findings as JSON.")
+    prb.add_argument(
+        "--fail-on",
+        choices=["bug", "weak", "never"],
+        default="bug",
+        help="Exit 1 on bugs (default), on bugs or weak errors, or never.",
+    )
+    prb.add_argument("command", nargs=argparse.REMAINDER, help="Server command after `--`.")
+    prb.set_defaults(func=_cmd_probe)
 
     add_install_parser(sub)
 
