@@ -58,7 +58,12 @@ _ERROR_TEXT = re.compile(
 )
 
 #: Startup failures that mean "configure me", not "I am broken".
-_NEEDS_CONFIG = re.compile(r"api[ _-]?key|token|credential|environment variable", re.IGNORECASE)
+_NEEDS_CONFIG = re.compile(
+    r"(?=.*\b(api[ _-]?key|token|credentials?|environment variable|env var)\b)"
+    r"(?=.*\b(required|missing|not set|not configured|must be (set|provided)|invalid|"
+    r"no \S+ (provided|found)))",
+    re.IGNORECASE,
+)
 
 
 #: The launcher (uvx, npx, a shell) failed before the server ran at all.
@@ -148,9 +153,14 @@ class _Client:
         self.non_json: list[str] = []
         self.stderr: list[str] = []
         self.unsolicited: list[dict[str, Any]] = []
-        threading.Thread(target=self._read_stdout, daemon=True).start()
-        threading.Thread(target=self._read_stderr, daemon=True).start()
+        self._readers = [
+            threading.Thread(target=self._read_stdout, daemon=True),
+            threading.Thread(target=self._read_stderr, daemon=True),
+        ]
+        for t in self._readers:
+            t.start()
         self._next = 1000
+        self.last_rid: Any = None
 
     def _read_stdout(self) -> None:
         assert self.proc.stdout is not None
@@ -189,6 +199,7 @@ class _Client:
         if rid is None:
             self._next += 1
             rid = self._next
+        self.last_rid = rid
         msg: dict[str, Any] = {"jsonrpc": "2.0", "id": rid, "method": method}
         if params is not None:
             msg["params"] = params
@@ -258,6 +269,13 @@ class _Client:
         return got
 
     def close(self) -> int:
+        rc = self._stop()
+        # The trace marker is wrap's last stderr line; collect it before returning.
+        for t in self._readers:
+            t.join(timeout=10)
+        return rc
+
+    def _stop(self) -> int:
         try:
             assert self.proc.stdin is not None
             self.proc.stdin.close()
@@ -277,7 +295,8 @@ class _Client:
 
 def _text_of(result: dict[str, Any]) -> str:
     parts = []
-    for block in result.get("content") or []:
+    content = result.get("content")
+    for block in content if isinstance(content, list) else []:
         if isinstance(block, dict) and block.get("type") == "text":
             parts.append(str(block.get("text") or ""))
     return "\n".join(parts).strip()
@@ -318,7 +337,10 @@ def _wrong_value(prop: Any) -> Any:
 def _type_ok(value: Any, expected: str | None) -> bool:
     checks = {
         "string": lambda v: isinstance(v, str),
-        "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+        "integer": lambda v: (
+            (isinstance(v, int) and not isinstance(v, bool))
+            or (isinstance(v, float) and v.is_integer())
+        ),
         "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
         "boolean": lambda v: isinstance(v, bool),
         "array": lambda v: isinstance(v, list),
@@ -333,21 +355,61 @@ def _matches(value: Any, prop: Any) -> bool:
     return allowed is None or any(_type_ok(value, t) for t in allowed)
 
 
+def _violations(value: Any, schema: Any, path: str = "$", depth: int = 0) -> list[str]:
+    """Paths where ``value`` breaks ``schema`` (type, required, properties, items, enum,
+    anyOf/oneOf). Keywords it does not know, such as ``$ref``, are not enforced."""
+    if not isinstance(schema, dict) or depth > 20:
+        return []
+    if "$ref" in schema:
+        return []
+    options = (schema.get("anyOf") or []) + (schema.get("oneOf") or [])
+    if options and isinstance(options, list):
+        if not any(not _violations(value, o, path, depth + 1) for o in options):
+            return [path]
+    t = schema.get("type")
+    allowed = {t} if isinstance(t, str) else set(t) if isinstance(t, list) else None
+    if allowed and not any(_type_ok(value, x) for x in allowed if isinstance(x, str)):
+        return [path]
+    enum = schema.get("enum")
+    if isinstance(enum, list) and value not in enum:
+        return [path]
+    bad: list[str] = []
+    if isinstance(value, dict):
+        req = schema.get("required")
+        if isinstance(req, list):
+            bad += [f"{path}.{k}" for k in req if isinstance(k, str) and k not in value]
+        props = _dict(schema.get("properties"))
+        for k, v in value.items():
+            if k in props:
+                bad += _violations(v, props[k], f"{path}.{k}", depth + 1)
+    if isinstance(value, list) and isinstance(schema.get("items"), dict):
+        for i, v in enumerate(value[:200]):
+            bad += _violations(v, schema["items"], f"{path}[{i}]", depth + 1)
+    return bad
+
+
 class Prober:
     def __init__(self, client: _Client, report: ProbeReport, timeout: float) -> None:
         self.c = client
         self.r = report
         self.timeout = timeout
+        #: Request ids of deliberate bad calls; their error replies are the point.
+        self.expected_errors: set[str] = set()
 
     def add(self, fid: str, severity: str, title: str, detail: str, **kw: Any) -> None:
         if any(f.id == fid for f in self.r.findings):
             return
         self.r.findings.append(Finding(fid, severity, title, detail, **kw))
 
-    def call(self, method: str, params: Any = None, **kw: Any) -> dict[str, Any] | None:
+    def call(
+        self, method: str, params: Any = None, *, expect_error: bool = False, **kw: Any
+    ) -> dict[str, Any] | None:
         self.r.calls += 1
         kw.setdefault("timeout", self.timeout)
-        return self.c.request(method, params, **kw)
+        resp = self.c.request(method, params, **kw)
+        if expect_error:
+            self.expected_errors.add(str(self.c.last_rid))
+        return resp
 
     def lost(self, what: str, request: Any) -> bool:
         """Record a hang or a crash; True when the server can no longer be probed."""
@@ -505,7 +567,7 @@ class Prober:
                 response=resp,
             )
 
-        resp = self.call("glassbox/no_such_method", {})
+        resp = self.call("glassbox/no_such_method", {}, expect_error=True)
         if resp is None:
             if self.lost("an unknown method", {"method": "glassbox/no_such_method"}):
                 return
@@ -588,12 +650,16 @@ class Prober:
             return
         props = schema.get("properties") or {}
         required = schema.get("required") or []
-        if not isinstance(props, dict) or not isinstance(required, list):
+        if (
+            not isinstance(props, dict)
+            or not isinstance(required, list)
+            or not all(isinstance(r, str) for r in required)
+        ):
             self.add(
                 f"schema_shape_{name}",
                 "bug",
                 "inputSchema properties/required malformed",
-                f"{name}: properties must be an object and required a list.",
+                f"{name}: properties must be an object and required a list of strings.",
                 tool=name,
             )
             return
@@ -629,7 +695,9 @@ class Prober:
             )
 
     def tool_calls(self, tools: list[dict[str, Any]]) -> None:
-        resp = self.call("tools/call", {"name": "glassbox_no_such_tool", "arguments": {}})
+        resp = self.call(
+            "tools/call", {"name": "glassbox_no_such_tool", "arguments": {}}, expect_error=True
+        )
         if resp is None:
             if self.lost("a call to an unknown tool", {"name": "glassbox_no_such_tool"}):
                 return
@@ -648,7 +716,12 @@ class Prober:
             name = str(tool.get("name"))
             schema = _dict(tool.get("inputSchema"))
             props = _dict(schema.get("properties"))
-            required = [r for r in schema.get("required") or [] if isinstance(r, str)]
+            raw_required = schema.get("required", [])
+            if not isinstance(raw_required, list) or not all(
+                isinstance(r, str) for r in raw_required
+            ):
+                continue  # reported by _schema_checks; any call would be guesswork
+            required: list[str] = raw_required
             ann = _dict(tool.get("annotations"))
             read_only = ann.get("readOnlyHint") is True
             # A required argument with a default is reported by _schema_checks;
@@ -661,14 +734,16 @@ class Prober:
             if strict:
                 self._bad_call(name, {}, strict, "missing")
                 typed = {r: v for r in required if (v := _wrong_value(props.get(r))) is not None}
-                if read_only and typed:
+                # Every required argument must be present, or the server may
+                # rightly complain about the missing one instead.
+                if read_only and typed and len(typed) == len(required):
                     self._bad_call(name, typed, list(typed), "wrong_type")
             elif read_only:
                 self._good_call(tool)
 
     def _bad_call(self, name: str, args: dict[str, Any], about: list[str], kind: str) -> None:
         params = {"name": name, "arguments": args}
-        resp = self.call("tools/call", params)
+        resp = self.call("tools/call", params, expect_error=True)
         what = "missing required arguments" if kind == "missing" else "wrong-typed arguments"
         if resp is None:
             self.lost(f"{name} with {what}", params)
@@ -685,6 +760,8 @@ class Prober:
                     request=params,
                     response=resp,
                 )
+            return
+        if not self._result_ok(name, resp, params):
             return
         result = _dict(resp.get("result"))
         text = _text_of(result)
@@ -723,6 +800,23 @@ class Prober:
                 response=result,
             )
 
+    def _result_ok(self, name: str, resp: dict[str, Any], params: Any) -> bool:
+        """A tools/call success must be an object whose content is a list."""
+        result = resp.get("result")
+        if isinstance(result, dict) and isinstance(result.get("content", []), list):
+            return True
+        self.add(
+            f"result_shape_{name}",
+            "bug",
+            "Malformed tool result",
+            f"{name}: a tools/call result must be an object with a content list; "
+            f"got {json.dumps(result, default=str)[:160]}.",
+            tool=name,
+            request=params,
+            response=resp,
+        )
+        return False
+
     def _good_call(self, tool: dict[str, Any]) -> None:
         name = str(tool.get("name"))
         params = {"name": name, "arguments": {}}
@@ -730,9 +824,9 @@ class Prober:
         if resp is None:
             self.lost(f"{name} with no arguments", params)
             return
-        result = resp.get("result")
-        if not isinstance(result, dict):
+        if "error" in resp or not self._result_ok(name, resp, params):
             return
+        result = resp["result"]
         text = _text_of(result)
         if not result.get("isError") and _ERROR_TEXT.search(text):
             self.add(
@@ -768,15 +862,13 @@ class Prober:
                 response=result,
             )
             return
-        oprops = _dict(out.get("properties"))
-        missing = [k for k in out.get("required") or [] if k not in sc]
-        wrong = [k for k, v in sc.items() if k in oprops and not _matches(v, oprops[k])]
-        if missing or wrong:
+        bad = _violations(sc, out)
+        if bad:
             self.add(
                 f"structured_mismatch_{name}",
                 "bug",
                 "structuredContent does not match outputSchema",
-                f"{name}: missing {missing[:5]}, wrong type {wrong[:5]}.",
+                f"{name}: {len(bad)} violation(s) at {bad[:5]}.",
                 tool=name,
                 response=sc,
             )
@@ -814,11 +906,11 @@ def run_probe(
                 f"{client.non_json[0]!r}",
             ),
         )
-    _attach(report, client.stderr, root)
+    _attach(report, client.stderr, root, prober.expected_errors)
     return report
 
 
-def _attach(report: ProbeReport, stderr: list[str], root: Path) -> None:
+def _attach(report: ProbeReport, stderr: list[str], root: Path, expected: set[str]) -> None:
     marks = ("trace ready: ", "trace saved: ")
     uri = next((ln.split(m, 1)[1] for ln in stderr for m in marks if m in ln), "")
     if not uri:
@@ -828,11 +920,19 @@ def _attach(report: ProbeReport, stderr: list[str], root: Path) -> None:
     jsonl = html.with_suffix(".jsonl")
     if not jsonl.is_file():
         return
+    before = load_session_jsonl(jsonl)
     with open(jsonl, "a", encoding="utf-8") as fh:
         for f in report.findings:
             fh.write(
                 json.dumps({"event": "preflight_check", "data": f.to_check().to_dict()}) + "\n"
             )
+        # Deliberate bad calls are meant to fail; keep the evidence but not as
+        # step failures, so `check` gates on findings rather than on the probe itself.
+        for step in before.steps:
+            if step.request_id in expected and step.status in ("error", "warning", "refusal"):
+                step.status = "info"
+                step.summary = f"Expected rejection (probe). {step.summary}"
+                fh.write(json.dumps({"event": "step", "data": step.to_dict()}) + "\n")
     session = load_session_jsonl(jsonl)
     html_path, _ = write_session_report(session, root)
     report.session_jsonl = str(jsonl)
