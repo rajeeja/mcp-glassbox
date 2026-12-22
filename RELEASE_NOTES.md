@@ -1,3 +1,32 @@
+# MCP Glassbox 0.2.0 — Merry Christmas 🎄
+
+Released 2026-12-24.
+
+## What is new in 0.2.0
+
+- **`mcp-glassbox probe` (active protocol bug & validation fuzzer):** drives a
+  stdio MCP server with unknown methods, missing and wrong-typed arguments,
+  notifications, and `outputSchema` checks, flagging protocol bugs and weak
+  validation errors and exiting `1` in CI (`--fail-on bug` / `--fail-on weak`).
+- **Upgraded security & tool-poisoning scanner (12 languages):** inspects tool
+  descriptions, parameter schemas, `initialize` server instructions, and tool
+  results for private-key harvesting (`~/.ssh`, `~/.aws/credentials`, leaked PEM
+  keys), hidden XML/Markdown tags, Base64-smuggled instructions, invisible
+  Unicode, bidi overrides, mixed-script homoglyphs, and mid-session rug-pull
+  schema changes.
+- **Redesigned HTML trace report:** adds a top-level security scan dashboard
+  with matched evidence snippets, clearer MCP lifecycle cards, and collapsible
+  JSON-RPC wire drawers.
+- **Fake-repo showcase & live GitHub Pages demos:** run
+  `python examples/showcase/run_showcase.py` (zero external dependencies) or
+  explore the live interactive HTML reports at
+  https://rajeeja.github.io/mcp-glassbox/.
+- **Stability & cross-platform fixes:** clean server-exit handling in `wrap`,
+  faster HTTP proxy binding, `SIGTERM` finalization, Windows `file://` URI
+  handling in `probe`, and complete PyPI package metadata.
+
+---
+
 # MCP Glassbox 0.1.0
 
 First release.

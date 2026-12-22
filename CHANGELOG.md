@@ -4,16 +4,36 @@ All notable changes to this project are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-24 — Merry Christmas 🎄
 
 ### Added
-- `probe` command: drives a server as a client with unknown methods, missing and
-  wrong-typed arguments, and records protocol bugs and weak validation errors as
-  findings in the session.
+- `probe` command: drives a stdio MCP server as a client with unknown methods,
+  missing and wrong-typed arguments, notifications, and schema checks, and
+  records protocol bugs and weak validation errors as findings in the session.
+- Upgraded security & tool-poisoning scanner covering 12 languages, private-key
+  and credential harvesting (`~/.ssh`, `~/.aws/credentials`, PEM private keys),
+  `initialize` server instructions, Base64-smuggled payloads, invisible Unicode,
+  bidi overrides, mixed-script homoglyphs, and mid-session rug-pull drift.
+- Built-in `mcp-glassbox demo security` scenario.
+- Self-contained fake-repo showcase (`examples/showcase/`) demonstrating
+  private-key theft detection, `check --fail-on warn` CI blocking, `probe`
+  protocol bug fuzzing, before/after `diff`, offline `replay`, and redacted
+  bundle export.
+- Live interactive HTML report demos published via GitHub Pages (`docs/`) and
+  screenshots + GitHub Actions CI gate documentation in `README.md`.
+- PyPI package metadata (`[project.urls]` and trove classifiers).
+
+### Changed
+- Redesigned standalone HTML trace report UX with a top-level security scan
+  dashboard, matched evidence snippets, and clearer step/wire inspection.
+- Hardened GitHub Actions CI with concurrency cancellation and job timeouts.
 
 ### Fixed
 - `wrap` no longer aborts with "Fatal Python error: _enter_buffered_busy" when the
   server exits while stdin is still open; the server's exit code is passed through.
+- Fixed `server/discover` metadata extraction, HTTP proxy reverse-DNS binding
+  delay, early `SIGTERM` signal finalization, and Windows `file://` trace URIs
+  in `probe`.
 
 ## [0.1.0] - 2026-12-13
 
