@@ -21,6 +21,10 @@ All notable changes to this project are listed here. The format follows
   bundle export.
 - Live interactive HTML report demos published via GitHub Pages (`docs/`) and
   screenshots + GitHub Actions CI gate documentation in `README.md`.
+- `mcp-glassbox install antigravity` (alias `agy`) alongside `cursor`,
+  `claude-desktop`, `vscode`, `opencode`, and `claude-code`, supporting user
+  (`~/.gemini/config/mcp_config.json`) and project (`.agents/mcp_config.json`)
+  configs and skipping remote `url` / `serverUrl` entries.
 - PyPI package metadata (`[project.urls]` and trove classifiers).
 
 ### Changed
