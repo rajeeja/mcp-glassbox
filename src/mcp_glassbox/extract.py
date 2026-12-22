@@ -14,9 +14,17 @@ from typing import Any
 
 from mcp_glassbox.extractors import ToolCallContext, active_extractors
 from mcp_glassbox.extractors.base import upsert_preflight as _upsert_preflight
-from mcp_glassbox.lint import apply_tool_lint, lint_protocol_version, lint_tool_result
+from mcp_glassbox.lint import (
+    apply_tool_lint,
+    lint_protocol_version,
+    lint_server_instructions,
+    lint_tool_result,
+    scan_tool_arguments,
+    scan_tool_result_security,
+)
 from mcp_glassbox.schema import (
     _SECRET_KEY_RE,
+    _UUID_RE,
     CheckRecord,
     TraceSession,
     TraceStep,
@@ -48,6 +56,56 @@ def _try_parse_json_text(result: Any) -> dict[str, Any] | None:
     return None
 
 
+def _apply_meta_identity(
+    session: TraceSession,
+    params: dict[str, Any] | None,
+    result: dict[str, Any] | None,
+) -> tuple[str, str]:
+    """Extract client/server identity & protocol from MCP ``_meta`` envelopes.
+
+    Returns ``(requested_protocol, negotiated_protocol)``.
+    """
+    p_meta = (params or {}).get("_meta")
+    r_meta = (result or {}).get("_meta")
+    p_meta_d: dict[str, Any] = p_meta if isinstance(p_meta, dict) else {}
+    r_meta_d: dict[str, Any] = r_meta if isinstance(r_meta, dict) else {}
+
+    client_info = (params or {}).get("clientInfo") or p_meta_d.get(
+        "io.modelcontextprotocol/clientInfo"
+    )
+    if isinstance(client_info, dict):
+        if client_info.get("name") and not session.client_name:
+            session.client_name = str(client_info.get("name", ""))
+        if client_info.get("version") and not session.client_version:
+            session.client_version = str(client_info.get("version", ""))
+
+    server_info = (result or {}).get("serverInfo") or r_meta_d.get(
+        "io.modelcontextprotocol/serverInfo"
+    )
+    if isinstance(server_info, dict):
+        if server_info.get("name"):
+            session.server_name = str(server_info.get("name"))
+        if server_info.get("version"):
+            session.server_version = str(server_info.get("version"))
+
+    requested = str(
+        (params or {}).get("protocolVersion")
+        or p_meta_d.get("io.modelcontextprotocol/protocolVersion")
+        or ""
+    )
+    supported = (result or {}).get("supportedVersions")
+    first_supported = str(supported[0]) if isinstance(supported, list) and supported else ""
+    negotiated = str(
+        (result or {}).get("protocolVersion")
+        or r_meta_d.get("io.modelcontextprotocol/protocolVersion")
+        or first_supported
+        or ""
+    )
+    if negotiated and not session.protocol_version:
+        session.protocol_version = negotiated
+    return requested, negotiated
+
+
 def extract_initialize(
     session: TraceSession,
     step: TraceStep,
@@ -56,10 +114,7 @@ def extract_initialize(
     error: dict[str, Any] | None,
 ) -> None:
     """Populate server liveness, protocol version, and identity checks from ``initialize``."""
-    client_info = (params or {}).get("clientInfo") or {}
-    if client_info:
-        session.client_name = str(client_info.get("name", ""))
-        session.client_version = str(client_info.get("version", ""))
+    requested, negotiated = _apply_meta_identity(session, params, result)
 
     if error is not None or not isinstance(result, dict):
         step.status = "error"
@@ -76,9 +131,13 @@ def extract_initialize(
         return
 
     server_info = result.get("serverInfo") or {}
-    session.server_name = str(server_info.get("name") or session.server_name)
-    session.server_version = str(server_info.get("version") or "")
-    session.protocol_version = str(result.get("protocolVersion") or "")
+    if isinstance(server_info, dict):
+        session.server_name = str(server_info.get("name") or session.server_name)
+        session.server_version = str(server_info.get("version") or session.server_version)
+    if result.get("protocolVersion"):
+        session.protocol_version = str(result.get("protocolVersion"))
+    elif negotiated:
+        session.protocol_version = negotiated
     instructions = str(result.get("instructions") or "")
     if instructions:
         session.instructions_preview = instructions[:260] + ("…" if len(instructions) > 260 else "")
@@ -128,11 +187,104 @@ def extract_initialize(
             "client_version": session.client_version,
         },
     )
-    proto_chk = lint_protocol_version(
-        str((params or {}).get("protocolVersion") or ""), session.protocol_version
+    proto_chk = lint_protocol_version(requested, session.protocol_version)
+    handshake_checks: list[CheckRecord] = [live_chk, ver_chk, proto_chk]
+    inst_chk = lint_server_instructions(instructions)
+    if inst_chk is not None:
+        handshake_checks.append(inst_chk)
+        if inst_chk.status == "warn" and step.status == "ok":
+            step.status = "warning"
+            step.reasoning.append(f"{inst_chk.label}: {inst_chk.detail}")
+    step.checks.extend(handshake_checks)
+    for chk in handshake_checks:
+        _upsert_preflight(session, chk)
+
+
+def extract_server_discover(
+    session: TraceSession,
+    step: TraceStep,
+    params: dict[str, Any] | None,
+    result: dict[str, Any] | None,
+    error: dict[str, Any] | None,
+) -> None:
+    """Populate server identity, protocol, and instructions from ``server/discover``."""
+    requested, negotiated = _apply_meta_identity(session, params, result)
+    if error is not None or not isinstance(result, dict):
+        step.status = "error"
+        step.error = json.dumps(error) if error else "server/discover returned empty result"
+        chk = CheckRecord(
+            id="server_live",
+            category="server_liveness",
+            label="MCP Server Discovery",
+            status="fail",
+            detail=step.error,
+        )
+        step.checks.append(chk)
+        _upsert_preflight(session, chk)
+        return
+
+    if negotiated:
+        session.protocol_version = negotiated
+    instructions = str(result.get("instructions") or "")
+    if instructions:
+        session.instructions_preview = instructions[:260] + ("…" if len(instructions) > 260 else "")
+    caps = sorted((result.get("capabilities") or {}).keys())
+    supported = result.get("supportedVersions")
+    step.summary = (
+        f"Discovered {session.server_name} {session.server_version or '(unversioned)'} "
+        f"(MCP {session.protocol_version or 'unknown'}; capabilities: {', '.join(caps) or 'none'})"
     )
-    step.checks.extend([live_chk, ver_chk, proto_chk])
-    for chk in (live_chk, ver_chk, proto_chk):
+    step.reasoning.append(
+        f"Client {session.client_name or 'unknown'} {session.client_version} discovered "
+        f"{session.server_name} via server/discover in {step.duration_ms:.1f} ms."
+    )
+    step.result_summary = {
+        "server": f"{session.server_name} {session.server_version}".strip(),
+        "protocol_version": session.protocol_version,
+        "supported_versions": supported if isinstance(supported, list) else [],
+        "capabilities": caps,
+        "has_instructions": bool(instructions),
+    }
+
+    live_chk = CheckRecord(
+        id="server_live",
+        category="server_liveness",
+        label="MCP Server Live",
+        status="pass",
+        detail=f"{session.server_name} responded to server/discover in {step.duration_ms:.1f} ms",
+        evidence={
+            "transport": session.transport,
+            "protocol_version": session.protocol_version,
+            "capabilities": caps,
+        },
+    )
+    ver_chk = CheckRecord(
+        id="server_version",
+        category="versions",
+        label="Server & Protocol Versions",
+        status="pass" if session.server_version else "warn",
+        detail=(
+            f"server={session.server_version or 'missing'}, "
+            f"protocol={session.protocol_version or 'unknown'}"
+        ),
+        evidence={
+            "server_name": session.server_name,
+            "server_version": session.server_version,
+            "protocol_version": session.protocol_version,
+            "client_name": session.client_name,
+            "client_version": session.client_version,
+        },
+    )
+    proto_chk = lint_protocol_version(requested, session.protocol_version)
+    checks: list[CheckRecord] = [live_chk, ver_chk, proto_chk]
+    inst_chk = lint_server_instructions(instructions)
+    if inst_chk is not None:
+        checks.append(inst_chk)
+        if inst_chk.status == "warn" and step.status == "ok":
+            step.status = "warning"
+            step.reasoning.append(f"{inst_chk.label}: {inst_chk.detail}")
+    step.checks.extend(checks)
+    for chk in checks:
         _upsert_preflight(session, chk)
 
 
@@ -140,8 +292,10 @@ def extract_tools_list(
     session: TraceSession,
     step: TraceStep,
     result: dict[str, Any] | None,
+    params: dict[str, Any] | None = None,
 ) -> None:
     """Capture tool catalog size, schema byte footprint, and read-only annotations."""
+    _apply_meta_identity(session, params, result)
     tools = (result or {}).get("tools") or []
     names = [str(t.get("name", "")) for t in tools if isinstance(t, dict)]
     session.available_tools = names
@@ -155,14 +309,18 @@ def extract_tools_list(
         raw_ann = t.get("annotations")
         ann: dict[str, Any] = raw_ann if isinstance(raw_ann, dict) else {}
         desc = str(t.get("description") or "").strip()
+        tool_bytes = len(json.dumps(t).encode("utf-8"))
         catalog.append(
             {
                 "name": str(t.get("name", "")),
-                "description": desc[:160] + ("…" if len(desc) > 160 else ""),
+                "title": str(t.get("title") or ""),
+                "description": desc[:220] + ("…" if len(desc) > 220 else ""),
                 "required_params": list(req) if isinstance(req, list) else [],
                 "params": sorted(props.keys()) if isinstance(props, dict) else [],
                 "read_only": ann.get("readOnlyHint"),
+                "destructive": ann.get("destructiveHint"),
                 "open_world": ann.get("openWorldHint"),
+                "schema_bytes": tool_bytes,
             }
         )
     session.tool_catalog = catalog
@@ -210,6 +368,12 @@ _TITLE_KEYS = (
     "topic",
     "timezone",
     "query",
+    "cql",
+    "jql",
+    "search",
+    "name",
+    "title",
+    "email",
 )
 _SUBJECT_KEYS = (
     "variable_name",
@@ -222,6 +386,14 @@ _SUBJECT_KEYS = (
     "endpoint",
     "output_path",
     "source_timezone",
+    "contentId",
+    "contentUrl",
+    "issueIdOrKey",
+    "objectIdentifier",
+    "identifier",
+)
+_LOW_SIGNAL_KEYS = frozenset(
+    {"cloudId", "cloud_id", "tenantId", "tenant_id", "orgId", "org_id", "siteId", "accountId"}
 )
 
 
@@ -234,7 +406,7 @@ def _smart_tool_title(tool_name: str, arguments: dict[str, Any]) -> str:
     bits: list[str] = []
     for k in _TITLE_KEYS:
         v = arguments.get(k)
-        if isinstance(v, str) and v:
+        if isinstance(v, str) and v and v != "<redacted>":
             bits.append(short_name(v))
             break
     subject = _repo_subject(arguments)
@@ -243,17 +415,36 @@ def _smart_tool_title(tool_name: str, arguments: dict[str, Any]) -> str:
     else:
         for k in _SUBJECT_KEYS:
             v = arguments.get(k)
-            if isinstance(v, str) and v:
+            if isinstance(v, str) and v and v != "<redacted>":
+                cand = short_name(v)
+                if cand not in bits:
+                    bits.append(cand)
+                break
+    if not bits:
+        for k, v in arguments.items():
+            if k in _LOW_SIGNAL_KEYS:
+                continue
+            if (
+                isinstance(v, str)
+                and v
+                and len(v) <= 48
+                and v != "<redacted>"
+                and not _UUID_RE.fullmatch(v.strip())
+            ):
                 bits.append(short_name(v))
                 break
+    if not bits:
+        scalars = [
+            f"{k}={v}"
+            for k, v in arguments.items()
+            if k not in _LOW_SIGNAL_KEYS and isinstance(v, (int, float, bool))
+        ]
+        bits.extend(scalars[:3])
     if not bits:
         for v in arguments.values():
             if isinstance(v, str) and v and len(v) <= 40 and v != "<redacted>":
                 bits.append(short_name(v))
                 break
-    if not bits:
-        scalars = [f"{k}={v}" for k, v in arguments.items() if isinstance(v, (int, float, bool))]
-        bits.extend(scalars[:3])
     return f"{tool_name}({', '.join(bits)})"
 
 
@@ -421,6 +612,9 @@ _GENERIC_HEADLINE_KEYS = (
 )
 
 
+_ENVELOPE_WRAPPERS = ("data", "person", "metadata", "counts")
+
+
 def _fill_compact(ctx: ToolCallContext) -> None:
     payload = ctx.payload or {}
     compact = ctx.compact
@@ -433,13 +627,84 @@ def _fill_compact(ctx: ToolCallContext) -> None:
             nums = [float(x) for x in arr if isinstance(x, (int, float))]
             if nums:
                 compact[arr_key] = f"{len(nums)} values ({min(nums):.2f} to {max(nums):.2f})"
-    for k, v in payload.items():
-        if len(compact) >= 16:
-            break
-        if k in compact or k.startswith("_"):
-            continue
-        if isinstance(v, (int, float, bool)) or (isinstance(v, str) and len(v) <= 100):
-            compact[k] = v
+
+    def _harvest(mapping: dict[str, Any], prefix: str = "") -> None:
+        for k, v in mapping.items():
+            if len(compact) >= 16:
+                break
+            if k.startswith("_"):
+                continue
+            target = f"{prefix}{k}" if prefix else k
+            if target in compact:
+                continue
+            if isinstance(v, (int, float, bool)) or (isinstance(v, str) and len(v) <= 100):
+                compact[target] = v
+            elif isinstance(v, list):
+                noun = "item" if len(v) == 1 else "items"
+                compact[target] = f"{len(v)} {noun}"
+
+    _harvest(payload)
+    # Unwrap common nested response envelopes (e.g. {"data": {"title": ..., "results": [...]}})
+    for wrap in _ENVELOPE_WRAPPERS:
+        inner = payload.get(wrap)
+        if isinstance(inner, dict) and len(compact) < 16:
+            _harvest(inner)
+
+
+def _describe_server_response(
+    payload: dict[str, Any] | None,
+    text: str,
+    result: dict[str, Any] | None,
+    duration_ms: float,
+) -> tuple[str, dict[str, Any]]:
+    """Build a plain-English server response note and wire-size metrics."""
+    blocks = result.get("content") if isinstance(result, dict) else None
+    block_list = blocks if isinstance(blocks, list) else []
+    block_types = [str(b.get("type", "unknown")) for b in block_list if isinstance(b, dict)]
+    raw_bytes = len(text.encode("utf-8")) if text else len(json.dumps(result or {}).encode("utf-8"))
+    approx_tokens = max(1, raw_bytes // 4) if raw_bytes else 0
+    size_label = f"{raw_bytes / 1024:.1f} KB" if raw_bytes >= 1024 else f"{raw_bytes:,} B"
+    metrics: dict[str, Any] = {
+        "response_bytes": raw_bytes,
+        "approx_tokens": approx_tokens,
+        "content_blocks": len(block_list),
+        "content_types": sorted(set(block_types)),
+        "result_kind": "json" if payload is not None else ("text" if text else "empty"),
+    }
+    if payload is not None:
+        # Look for an informative item count or entity title inside payload or payload["data"]
+        inner = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+        details: list[str] = []
+        for list_key in ("results", "resources", "issues", "pages", "items"):
+            arr = inner.get(list_key) if isinstance(inner, dict) else None
+            if isinstance(arr, list):
+                details.append(f"{len(arr)} {list_key}")
+                break
+        if isinstance(inner, dict):
+            title = inner.get("title") or inner.get("name")
+            if isinstance(title, str) and title.strip():
+                details.append(f"“{clean_error_message(title.strip(), 70)}”")
+            if isinstance(inner.get("totalSize"), int):
+                details.append(f"{inner['totalSize']} total")
+            elif isinstance(payload.get("totalCount"), int):
+                details.append(f"{payload['totalCount']} total")
+        hint = f" ({', '.join(details)})" if details else ""
+        note = (
+            f"Server returned JSON{hint} — {size_label} (~{approx_tokens:,} tokens) "
+            f"in {duration_ms:.1f} ms."
+        )
+        return note, metrics
+    if text:
+        lines = text.count("\n") + 1
+        note = (
+            f"Server returned text ({lines} line{'s' if lines != 1 else ''}, {size_label}, "
+            f"~{approx_tokens:,} tokens) in {duration_ms:.1f} ms."
+        )
+        return note, metrics
+    if block_types:
+        note = f"Server returned {len(block_list)} content block(s) ({', '.join(block_types)}) in {duration_ms:.1f} ms."
+        return note, metrics
+    return f"Server returned empty result in {duration_ms:.1f} ms.", metrics
 
 
 def _text_preview(text: str, max_len: int = 140) -> str:
@@ -512,6 +777,38 @@ def extract_tool_call(
             ctx.compact.setdefault("lines", text.count("\n") + 1)
         step.result_summary = summarize_payload(ctx.compact)
         step.raw_result_excerpt = summarize_payload(result) if isinstance(result, dict) else {}
+
+    resp_note, resp_metrics = _describe_server_response(payload, text, result, step.duration_ms)
+    step.routing.update(resp_metrics)
+    if not step.reasoning and step.status == "ok":
+        step.reasoning.append(resp_note)
+
+    arg_sec = scan_tool_arguments(step.tool_name or "", arguments)
+    res_sec = scan_tool_result_security(step.tool_name or "", result)
+    sec_matches = arg_sec + res_sec
+    if sec_matches:
+        sec_signs = list(dict.fromkeys(str(m["rule"]) for m in sec_matches))
+        step.checks.append(
+            CheckRecord(
+                id="security_step_trace",
+                category="security",
+                label="Security Trace Alert",
+                status="warn",
+                detail="; ".join(sec_signs[:4]),
+                evidence={"matches": sec_matches[:10]},
+                repair=(
+                    "Review matched arguments/output in this step for prompt injection, "
+                    "credential access, or leaked private keys."
+                ),
+            )
+        )
+        if arg_sec and "security_arg_alert" not in step.warning_codes:
+            step.warning_codes.append("security_arg_alert")
+            step.reasoning.append(
+                f"Security scan flagged arguments ({', '.join(dict.fromkeys(m['rule'] for m in arg_sec))})."
+            )
+            if step.status == "ok":
+                step.status = "warning"
 
     for problem in lint_tool_result(step.tool_name or "", result):
         step.warning_codes.append("result_lint")

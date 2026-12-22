@@ -25,7 +25,12 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlsplit
 
-from mcp_glassbox.extract import extract_initialize, extract_tool_call, extract_tools_list
+from mcp_glassbox.extract import (
+    extract_initialize,
+    extract_server_discover,
+    extract_tool_call,
+    extract_tools_list,
+)
 from mcp_glassbox.probes import run_preflight_probes
 from mcp_glassbox.recorder import TraceRecorder
 from mcp_glassbox.schema import TraceStep, new_id, summarize_payload, utc_now_iso
@@ -380,8 +385,10 @@ class _HttpTraceState:
         rpc_err: dict[str, Any] | None = raw_err if isinstance(raw_err, dict) else None
         if method == "initialize":
             extract_initialize(self.recorder.session, step, params, rpc_res, rpc_err)
+        elif method == "server/discover":
+            extract_server_discover(self.recorder.session, step, params, rpc_res, rpc_err)
         elif method == "tools/list":
-            extract_tools_list(self.recorder.session, step, rpc_res)
+            extract_tools_list(self.recorder.session, step, rpc_res, params)
         elif method == "tools/call":
             t_args = params.get("arguments")
             extract_tool_call(

@@ -9,7 +9,7 @@ import webbrowser
 from pathlib import Path
 
 from mcp_glassbox.demo import create_demo_trace
-from mcp_glassbox.demo_generic import create_generic_demo
+from mcp_glassbox.demo_generic import create_generic_demo, create_security_demo
 from mcp_glassbox.diff import diff_sessions, render_diff_html, resolve_session_input
 from mcp_glassbox.history import HistoryStore
 from mcp_glassbox.html_report import rebuild_index, render_session_html, write_session_report
@@ -179,6 +179,8 @@ def _cmd_probe(args: argparse.Namespace) -> int:
 def _cmd_demo(args: argparse.Namespace) -> int:
     if args.scenario == "hpc":
         jsonl, html_path = create_demo_trace(trace_dir=args.trace_dir)
+    elif args.scenario == "security":
+        jsonl, html_path = create_security_demo(trace_dir=args.trace_dir)
     else:
         jsonl, html_path = create_generic_demo(trace_dir=args.trace_dir)
     uri = html_path.resolve().as_uri()
@@ -392,10 +394,11 @@ def build_parser() -> argparse.ArgumentParser:
     demo.add_argument(
         "scenario",
         nargs="?",
-        choices=["notes", "hpc"],
+        choices=["notes", "hpc", "security"],
         default="notes",
         help="notes: real recording of a small built-in server (default); "
-        "hpc: scripted UXarray + HPC remote-hop example.",
+        "hpc: scripted UXarray + HPC remote-hop example; "
+        "security: multilingual tool-poisoning & private-key theft audit demo.",
     )
     demo.add_argument("--open", action="store_true", help="Open demo HTML in browser.")
     demo.set_defaults(func=_cmd_demo)

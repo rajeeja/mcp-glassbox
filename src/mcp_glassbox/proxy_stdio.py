@@ -20,7 +20,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
 
-from mcp_glassbox.extract import extract_initialize, extract_tool_call, extract_tools_list
+from mcp_glassbox.extract import (
+    extract_initialize,
+    extract_server_discover,
+    extract_tool_call,
+    extract_tools_list,
+)
 from mcp_glassbox.probes import run_preflight_probes
 from mcp_glassbox.recorder import TraceRecorder
 from mcp_glassbox.schema import CheckRecord, TraceStep, new_id, summarize_payload, utc_now_iso
@@ -61,9 +66,9 @@ def _raw_lines(fd: int) -> Iterator[bytes]:
 
 
 def _phase_for_method(method: str) -> tuple[str, str, str]:
-    if method == "initialize":
+    if method in ("initialize", "server/discover"):
         return "handshake", "rpc_request", "preflight"
-    if method in ("tools/list", "resources/list", "prompts/list", "skills/list", "server/discover"):
+    if method in ("tools/list", "resources/list", "prompts/list", "skills/list"):
         return "discovery", "rpc_request", "server"
     if method == "tools/call":
         return "execution", "tool_call", "server"
@@ -167,6 +172,9 @@ def _run_stdio_proxy(
         trace_dir=trace_dir,
         auto_render=True,
     )
+    bridge_url = next((tok for tok in command if tok.startswith(("https://", "http://"))), "")
+    if bridge_url:
+        recorder.session.environment["remote_bridge_url"] = bridge_url
     env_prompt = os.environ.get("MCP_GLASSBOX_PROMPT", "").strip()
     if env_prompt:
         recorder.set_prompt(env_prompt)
@@ -445,8 +453,10 @@ def _run_stdio_proxy(
 
         if req.method == "initialize":
             extract_initialize(recorder.session, step, req.params, result, error)
+        elif req.method == "server/discover":
+            extract_server_discover(recorder.session, step, req.params, result, error)
         elif req.method == "tools/list":
-            extract_tools_list(recorder.session, step, result)
+            extract_tools_list(recorder.session, step, result, req.params)
         elif req.method == "tools/call":
             tool_args = req.params.get("arguments")
             extract_tool_call(
