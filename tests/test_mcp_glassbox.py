@@ -254,9 +254,31 @@ for raw in sys.stdin:
     html_text = html_file.read_text(encoding="utf-8")
     assert "Chrysalis" in html_text or "chrysalis" in html_text
     assert "What the AI Asked For" in html_text
+    assert "What the MCP Server Returned" in html_text
+    assert "How MCP Works Under the Hood" in html_text
+    assert "Tool Usage &amp; Catalog Explorer" in html_text
     assert "Final Result" in html_text
     assert "window.__MCP_GLASSBOX_GOAL__" in html_text
     assert (trace_dir / "index.html").exists()
+
+
+def test_cli_demo_security_and_nested_json_title_extraction(tmp_path: Path, capsys) -> None:
+    assert main(["--trace-dir", str(tmp_path), "demo", "security"]) == 0
+    out = capsys.readouterr().out
+    assert "file://" in out
+    jsonl = next((tmp_path / "sessions").glob("*.jsonl"))
+    sess = load_session_jsonl(jsonl)
+    by_id = {c.id: c for c in sess.preflight_checks}
+    assert by_id["lint_tool_poisoning"].status == "warn"
+    assert by_id["lint_server_instructions"].status == "warn"
+    assert by_id["lint_tool_drift"].status == "warn"
+    list_step = next(s for s in sess.steps if s.tool_name == "list_docs")
+    assert list_step.reasoning  # "What the MCP Server Returned" is never empty
+    assert list_step.result_summary.get("totalSize") == 2
+    assert list_step.routing.get("response_bytes", 0) > 0
+    html_text = jsonl.with_suffix(".html").read_text(encoding="utf-8")
+    assert "Security &amp; Tool Poisoning Scan" in html_text
+    assert "security-audit-demo" in html_text
 
 
 def test_cli_demo_list_history_and_export(tmp_path: Path, capsys) -> None:

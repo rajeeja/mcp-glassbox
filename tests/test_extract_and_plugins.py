@@ -76,6 +76,20 @@ def test_generic_titles_for_non_scientific_servers() -> None:
     assert _smart_tool_title("compute", {"statistic": "area", "variable_name": "tas"}) == (
         "compute(area, tas)"
     )
+    assert (
+        _smart_tool_title(
+            "searchConfluence",
+            {"cloudId": "bdb6cde1-120b-4dc5-b940-dddb4580d2a5", "cql": 'title ~ "SimBoard"'},
+        )
+        == 'searchConfluence(title ~ "SimBoard")'
+    )
+    assert (
+        _smart_tool_title(
+            "getConfluenceContent",
+            {"cloudId": "bdb6cde1-120b-4dc5-b940-dddb4580d2a5", "contentId": "6866895239"},
+        )
+        == "getConfluenceContent(6866895239)"
+    )
 
 
 def test_text_only_result_is_ok_with_preview() -> None:

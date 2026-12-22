@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from mcp_glassbox.lint import lint_tools
 from mcp_glassbox.recorder import TraceRecorder
 from mcp_glassbox.schema import CheckRecord, TimingBreakdown, TraceStep, new_id
 
@@ -156,6 +157,20 @@ def create_demo_trace(trace_dir: Path | str | None = None) -> tuple[Path, Path]:
         rec.add_preflight_check(c_spawn)
         rec.add_preflight_check(c_live)
         rec.add_preflight_check(c_ver)
+        synth_tools = [
+            {
+                "name": t["name"],
+                "description": t["description"],
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {p: {"type": "string"} for p in t["params"]},
+                    "required": t["required_params"],
+                },
+            }
+            for t in rec.session.tool_catalog
+        ]
+        for lchk in lint_tools(synth_tools):
+            rec.add_preflight_check(lchk)
         rec.add_step(
             TraceStep(
                 step_id=new_id("step"),
