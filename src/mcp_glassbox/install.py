@@ -4,6 +4,7 @@ Supported clients and the JSON shapes they use::
 
     claude-desktop  {"mcpServers": {name: {"command": str, "args": [...], "env": {...}}}}
     cursor          {"mcpServers": {...}}                       (same entry shape)
+    antigravity     {"mcpServers": {...}}                       (same entry shape)
     claude-code     {"mcpServers": {...}, "projects": {path: {"mcpServers": {...}}}}
     vscode          {"servers": {name: {"type": "stdio", "command": str, "args": [...]}}}
     opencode        {"mcp": {name: {"type": "local", "command": [...]}}}          (V1)
@@ -29,8 +30,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, TextIO
 
-CLIENTS = ("claude-desktop", "cursor", "vscode", "opencode", "claude-code")
-CLIENT_ALIASES = {"claude": "claude-desktop", "code": "vscode", "vs-code": "vscode"}
+CLIENTS = ("claude-desktop", "cursor", "antigravity", "vscode", "opencode", "claude-code")
+CLIENT_ALIASES = {
+    "claude": "claude-desktop",
+    "agy": "antigravity",
+    "code": "vscode",
+    "vs-code": "vscode",
+}
 REMOTE_TYPES = {"http", "sse", "ws", "streamable-http", "streamablehttp", "remote"}
 _EXE_SUFFIXES = (".exe", ".cmd", ".bat", ".ps1")
 
@@ -83,6 +89,20 @@ def default_config_path(client: str, scope: str, cwd: Path | None = None) -> Pat
         if scope == "project":
             return cwd / ".cursor" / "mcp.json"
         return _home() / ".cursor" / "mcp.json"
+    if client == "antigravity":
+        if scope == "project":
+            return _first_existing(
+                [
+                    cwd / ".agents" / "mcp_config.json",
+                    cwd / ".agent" / "mcp_config.json",
+                ]
+            )
+        return _first_existing(
+            [
+                _home() / ".gemini" / "config" / "mcp_config.json",
+                _home() / ".gemini" / "antigravity" / "mcp_config.json",
+            ]
+        )
     if client == "vscode":
         if scope == "project":
             return cwd / ".vscode" / "mcp.json"
@@ -301,7 +321,7 @@ def _iter_container(container: Any, prefix: str, style: str) -> Iterator[ServerR
 
 
 def iter_servers(client: str, data: dict[str, Any]) -> Iterator[ServerRef]:
-    if client in {"claude-desktop", "cursor", "claude-code"}:
+    if client in {"claude-desktop", "cursor", "antigravity", "claude-code"}:
         yield from _iter_container(data.get("mcpServers"), "", "split")
         if client == "claude-code" and isinstance(data.get("projects"), dict):
             for proj, pdata in data["projects"].items():
@@ -322,7 +342,9 @@ def iter_servers(client: str, data: dict[str, Any]) -> Iterator[ServerRef]:
 
 def _is_remote(entry: dict[str, Any]) -> bool:
     t = str(entry.get("type", "")).lower()
-    return t in REMOTE_TYPES or ("url" in entry and "command" not in entry)
+    return t in REMOTE_TYPES or (
+        ("url" in entry or "serverUrl" in entry) and "command" not in entry
+    )
 
 
 def _entry_argv(ref: ServerRef) -> list[str] | None:

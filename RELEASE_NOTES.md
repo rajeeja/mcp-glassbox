@@ -21,9 +21,14 @@ Released 2026-12-24.
   `python examples/showcase/run_showcase.py` (zero external dependencies) or
   explore the live interactive HTML reports at
   https://rajeeja.github.io/mcp-glassbox/.
+- **Client config installer now includes Antigravity (`agy`):** `mcp-glassbox
+  install` supports `claude-desktop`, `cursor`, `antigravity`, `vscode`,
+  `opencode`, and `claude-code` (user and project scopes, with backups,
+  `--dry-run`, and `--uninstall`).
 - **Stability & cross-platform fixes:** clean server-exit handling in `wrap`,
-  faster HTTP proxy binding, `SIGTERM` finalization, Windows `file://` URI
-  handling in `probe`, and complete PyPI package metadata.
+  Windows closed-pipe handling in `proxy_stdio`, faster HTTP proxy binding,
+  `SIGTERM` finalization, Windows `file://` URI handling in `probe`, and
+  complete PyPI package metadata.
 
 ---
 

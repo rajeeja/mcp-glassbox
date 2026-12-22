@@ -84,12 +84,21 @@ def _servers(client: str, data: dict[str, Any]) -> dict[str, Any]:
 CASES = [
     ("claude-desktop", "claude_desktop_config.json", lambda: _split_config()),
     ("cursor", "mcp.json", lambda: _split_config()),
+    ("antigravity", "mcp_config.json", lambda: _split_config()),
     ("claude-code", ".mcp.json", lambda: _split_config()),
     ("vscode", "mcp.json", lambda: _split_config("servers", stdio_type="stdio")),
     ("opencode", "opencode.json", _opencode_v1),
     ("opencode", "opencode.json", _opencode_v2),
 ]
-IDS = ["claude-desktop", "cursor", "claude-code", "vscode", "opencode-v1", "opencode-v2"]
+IDS = [
+    "claude-desktop",
+    "cursor",
+    "antigravity",
+    "claude-code",
+    "vscode",
+    "opencode-v1",
+    "opencode-v2",
+]
 
 
 @pytest.mark.parametrize(("client", "filename", "factory"), CASES, ids=IDS)
@@ -302,6 +311,9 @@ def test_default_paths(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         home / ".config" / "Claude" / "claude_desktop_config.json"
     )
     assert install.default_config_path("cursor", "user") == home / ".cursor" / "mcp.json"
+    assert install.default_config_path("antigravity", "user") == (
+        home / ".gemini" / "config" / "mcp_config.json"
+    )
     assert install.default_config_path("claude-code", "user") == home / ".claude.json"
     assert install.default_config_path("opencode", "user") == (
         home / ".config" / "opencode" / "opencode.json"
@@ -309,6 +321,9 @@ def test_default_paths(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
     proj = tmp_path / "proj"
     assert install.default_config_path("cursor", "project", proj) == proj / ".cursor" / "mcp.json"
+    assert install.default_config_path("antigravity", "project", proj) == (
+        proj / ".agents" / "mcp_config.json"
+    )
     assert install.default_config_path("vscode", "project", proj) == proj / ".vscode" / "mcp.json"
     assert install.default_config_path("claude-code", "project", proj) == proj / ".mcp.json"
     (proj / ".opencode").mkdir(parents=True)
@@ -318,6 +333,23 @@ def test_default_paths(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     )
     with pytest.raises(InstallError):
         install.default_config_path("claude-desktop", "project", proj)
+
+
+def test_antigravity_skips_legacy_server_url(tmp_path: Path) -> None:
+    cfg = _write(
+        tmp_path / "mcp_config.json",
+        {
+            "mcpServers": {
+                "local": {"command": "uvx", "args": ["mcp-server-time"]},
+                "remote_legacy": {"serverUrl": "https://mcp.example.com/mcp"},
+            }
+        },
+    )
+    res = run_install("antigravity", cfg, all_servers=True, wrapper=WRAPPER, now=NOW)
+    assert res.changed
+    data = _read(cfg)
+    assert data["mcpServers"]["local"]["command"] == WRAPPER[0]
+    assert data["mcpServers"]["remote_legacy"] == {"serverUrl": "https://mcp.example.com/mcp"}
 
 
 def _parse(argv: list[str]) -> argparse.Namespace:

@@ -9,12 +9,12 @@
 
 **A local flight recorder, security scanner, and protocol prober for MCP servers.**
 
-MCP Glassbox sits between an MCP client (Claude Desktop, Cursor, VS Code,
-OpenCode, Claude Code, or your own script) and any MCP server, records the
-traffic, and turns each session into a single HTML page you can open from disk,
-attach to an issue, or diff against another run. It is pure Python standard
-library: no cloud account, no API key, no runtime dependencies, and it works
-offline behind firewalls.
+MCP Glassbox sits between an MCP client (Claude Desktop, Cursor, Antigravity,
+VS Code, OpenCode, Claude Code, or your own script) and any MCP server, records
+the traffic, and turns each session into a single HTML page you can open from
+disk, attach to an issue, or diff against another run. It is pure Python
+standard library: no cloud account, no API key, no runtime dependencies, and it
+works offline behind firewalls.
 
 > **[Explore the live interactive HTML demos (no install required) →](https://rajeeja.github.io/mcp-glassbox/)**
 > [Private-Key Theft Audit](https://rajeeja.github.io/mcp-glassbox/security-private-key-demo.html) ·
@@ -156,16 +156,17 @@ mcp-glassbox wrap -- uvx mcp-server-git --repository ~/src/my-repo
 # Or let Glassbox edit your client config for you (backup + dry-run supported).
 mcp-glassbox install claude-desktop --all --dry-run
 mcp-glassbox install cursor --server github
+mcp-glassbox install antigravity --all --dry-run
 mcp-glassbox install vscode --all --uninstall      # restores the original commands
 
 # Streamable-HTTP servers: point your client at the proxy instead.
 mcp-glassbox proxy-http --upstream https://example.com/mcp --port 8002
 ```
 
-`install` supports `claude-desktop`, `cursor`, `vscode`, `opencode` and
-`claude-code`, at user or project scope. It is idempotent, skips remote servers,
-refuses config files it cannot round-trip (comments, trailing commas), and writes
-a timestamped backup before every change.
+`install` supports `claude-desktop`, `cursor`, `antigravity` (`agy`), `vscode`,
+`opencode` and `claude-code`, at user or project scope. It is idempotent, skips
+remote servers, refuses config files it cannot round-trip (comments, trailing
+commas), and writes a timestamped backup before every change.
 
 While a session runs, its report refreshes itself and shows a **LIVE** badge.
 Every session lands in `~/.mcp_glassbox/` (override with `--trace-dir`):
