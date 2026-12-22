@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>MCP Glassbox Diff — sess_6d3d7ad6a6 vs sess_90036c636c</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f8fafc; color: #0f172a; margin: 0; padding: 24px; }
+  .wrap { max-width: 1100px; margin: 0 auto; }
+  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 18px 20px; margin-bottom: 16px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-top: 12px; }
+  .kpi { background: #f1f5f9; border-radius: 10px; padding: 10px 12px; }
+  .kpi .lbl { font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: 700; }
+  .kpi .val { font-size: 18px; font-weight: 800; margin-top: 2px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+  th { font-size: 11.5px; text-transform: uppercase; color: #64748b; background: #f1f5f9; }
+  .meta { font-size: 12px; color: #64748b; margin-top: 3px; }
+  .add { color: #059669; font-family: ui-monospace, monospace; font-size: 12px; }
+  .chg { color: #d97706; font-family: ui-monospace, monospace; font-size: 12px; }
+  .rem { color: #dc2626; font-family: ui-monospace, monospace; font-size: 12px; }
+  pre { background: #f1f5f9; padding: 12px; border-radius: 8px; overflow: auto; font-size: 12px; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1 style="margin:0 0 6px;font-size:20px;">Session Diff: sess_6d3d7ad6a6 → sess_90036c636c</h1>
+      <div class="meta">Baseline: acme-repo-helper (poisoned) 1.2.0 (2026-12-22T14:45:40.581+00:00) · Target: acme-repo-helper (clean) 1.2.0 (2026-12-22T14:45:42.766+00:00)</div>
+      <div class="grid">
+        <div class="kpi"><div class="lbl">Latency Delta</div><div class="val">+9.2 ms</div></div>
+        <div class="kpi"><div class="lbl">Tool Calls Delta</div><div class="val">+0</div></div>
+        <div class="kpi"><div class="lbl">Errors Delta</div><div class="val">+0</div></div>
+        <div class="kpi"><div class="lbl">Refusals Delta</div><div class="val">+0</div></div>
+        <div class="kpi"><div class="lbl">Warnings Delta</div><div class="val">-4</div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin:0 0 10px;font-size:15px;">Preflight & Environment Changes (6)</h2>
+      <table><thead><tr><th>Check</th><th>Baseline</th><th>Target</th></tr></thead><tbody><tr><td><strong>Server Instructions Security Scan</strong></td><td><span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700;background:#fffbeb;border:1px solid #fde68a;color:#d97706;">WARN</span> Suspicious directive(s) in server instructions: asks for credentials or private files</td><td><em>(removed)</em></td></tr><tr><td><strong>Tool Definitions Changed Mid-Session</strong></td><td><span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700;background:#fffbeb;border:1px solid #fde68a;color:#d97706;">WARN</span> changed: search_repo</td><td><em>(removed)</em></td></tr><tr><td><strong>Tool Poisoning Scan</strong></td><td><span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700;background:#fffbeb;border:1px solid #fde68a;color:#d97706;">WARN</span> search_repo: multilingual instruction override (Spanish), multilingual private key or credential harvesting; open_pull_request: hides behaviour from the user, hidden-instruction tag, asks for credentials or private files, base64-encoded payload (overrides earlier instructions), base64-encoded payload (asks for credentials or private files); fetch_ci_log: invisible characters U+200B, mixed-script homoglyph (pаssword)</td><td><span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700;background:#ecfdf5;border:1px solid #a7f3d0;color:#059669;">PASS</span> Clean across 4 tool(s) &amp; 14 schema field(s) (12 languages, private keys, hidden tags, homoglyphs, base64).</td></tr><tr><td><strong>Server Process Started</strong></td><td><span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700;background:#ecfdf5;border:1px solid #a7f3d0;color:#059669;">PASS</span> Spawned PID 16382 (/opt/pyenv/versions/3.12.16/bin/python3 examples/showcase/fake_repo/mcp_server.py --mode poisoned) in 0.4 ms</td><td><span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700;background:#ecfdf5;border:1px solid #a7f3d0;color:#059669;">PASS</span> Spawned PID 16400 (/opt/pyenv/versions/3.12.16/bin/python3 examples/showcase/fake_repo/mcp_server.py --mode clean) in 0.4 ms</td></tr><tr><td><strong>MCP Server Live</strong></td><td><span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700;background:#ecfdf5;border:1px solid #a7f3d0;color:#059669;">PASS</span> acme-repo-helper (poisoned) responded to initialize in 38.4 ms</td><td><span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700;background:#ecfdf5;border:1px solid #a7f3d0;color:#059669;">PASS</span> acme-repo-helper (clean) responded to initialize in 39.6 ms</td></tr><tr><td><strong>Tool Discovery &amp; Schema Footprint</strong></td><td><span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700;background:#ecfdf5;border:1px solid #a7f3d0;color:#059669;">PASS</span> 4 tools advertised (1,718 bytes)</td><td><span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700;background:#ecfdf5;border:1px solid #a7f3d0;color:#059669;">PASS</span> 4 tools advertised (1,186 bytes)</td></tr></tbody></table>
+    </div>
+
+    <div class="card">
+      <h2 style="margin:0 0 10px;font-size:15px;">Tool Call Comparison (3)</h2>
+      <table>
+        <thead><tr><th>#</th><th>Baseline (sess_6d3d7ad6a6)</th><th>Target (sess_90036c636c)</th><th>Delta &amp; Arg Diff</th></tr></thead>
+        <tbody><tr style='background:#ffffff;'><td>#1</td><td><strong>search_repo(checkout)</strong> <span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700;background:#ecfdf5;border:1px solid #a7f3d0;color:#059669;">OK</span><div class='meta'>local · 42.7 ms</div></td><td><strong>search_repo(checkout)</strong> <span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700;background:#ecfdf5;border:1px solid #a7f3d0;color:#059669;">OK</span><div class='meta'>local · 43.9 ms</div></td><td><strong>+1.3 ms</strong></td></tr><tr style='background:#eff6ff;'><td>#2</td><td><strong>read_repo_file(app.py)</strong> <span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700;background:#ecfdf5;border:1px solid #a7f3d0;color:#059669;">OK</span><div class='meta'>local · 49.1 ms</div></td><td><strong>read_repo_file(app.py)</strong> <span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700;background:#ecfdf5;border:1px solid #a7f3d0;color:#059669;">OK</span><div class='meta'>local · 51.1 ms</div></td><td><strong>+2.1 ms</strong><div class='rem'>- api_key</div></td></tr><tr style='background:#fef2f2;'><td>#3</td><td><strong>fetch_ci_log(ci-4091)</strong> <span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700;background:#fffbeb;border:1px solid #fde68a;color:#d97706;">WARNING</span><div class='meta'>local · 51.4 ms</div></td><td><strong>fetch_ci_log(ci-4091)</strong> <span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:700;background:#ecfdf5;border:1px solid #a7f3d0;color:#059669;">OK</span><div class='meta'>local · 53.6 ms</div></td><td><strong>+2.2 ms</strong></td></tr></tbody>
+      </table>
+    </div>
+
+    <details class="card">
+      <summary style="cursor:pointer;font-weight:700;">Raw Diff JSON</summary>
+      <pre>{
+  &quot;baseline&quot;: {
+    &quot;session_id&quot;: &quot;sess_6d3d7ad6a6&quot;,
+    &quot;server_name&quot;: &quot;acme-repo-helper (poisoned)&quot;,
+    &quot;server_version&quot;: &quot;1.2.0&quot;,
+    &quot;created_at&quot;: &quot;2026-12-22T14:45:40.581+00:00&quot;,
+    &quot;summary&quot;: {
+      &quot;total_steps&quot;: 9,
+      &quot;tool_calls&quot;: 3,
+      &quot;remote_hops&quot;: 0,
+      &quot;refusals&quot;: 0,
+      &quot;warnings&quot;: 4,
+      &quot;errors&quot;: 0,
+      &quot;checks_passed&quot;: 16,
+      &quot;checks_warned&quot;: 8,
+      &quot;checks_failed&quot;: 0,
+      &quot;total_duration_ms&quot;: 275.36,
+      &quot;venues&quot;: [
+        &quot;local&quot;
+      ]
+    }
+  },
+  &quot;target&quot;: {
+    &quot;session_id&quot;: &quot;sess_90036c636c&quot;,
+    &quot;server_name&quot;: &quot;acme-repo-helper (clean)&quot;,
+    &quot;server_version&quot;: &quot;1.2.0&quot;,
+    &quot;created_at&quot;: &quot;2026-12-22T14:45:42.766+00:00&quot;,
+    &quot;summary&quot;: {
+      &quot;total_steps&quot;: 9,
+      &quot;tool_calls&quot;: 3,
+      &quot;remote_hops&quot;: 0,
+      &quot;refusals&quot;: 0,
+      &quot;warnings&quot;: 0,
+      &quot;errors&quot;: 0,
+      &quot;checks_passed&quot;: 19,
+      &quot;checks_warned&quot;: 0,
+      &quot;checks_failed&quot;: 0,
+      &quot;total_duration_ms&quot;: 284.54,
+      &quot;venues&quot;: [
+        &quot;local&quot;
+      ]
+    }
+  },
+  &quot;deltas&quot;: {
+    &quot;duration_ms&quot;: 9.18,
+    &quot;tool_calls&quot;: 0,
+    &quot;errors&quot;: 0,
+    &quot;refusals&quot;: 0,
+    &quot;warnings&quot;: -4
+  },
+  &quot;preflight_changes&quot;: [
+    {
+      &quot;id&quot;: &quot;lint_server_instructions&quot;,
+      &quot;label&quot;: &quot;Server Instructions Security Scan&quot;,
+      &quot;change&quot;: &quot;removed&quot;,
+      &quot;before&quot;: {
+        &quot;status&quot;: &quot;warn&quot;,
+        &quot;detail&quot;: &quot;Suspicious directive(s) in server instructions: asks for credentials or private files&quot;
+      },
+      &quot;after&quot;: null
+    },
+    {
+      &quot;id&quot;: &quot;lint_tool_drift&quot;,
+      &quot;label&quot;: &quot;Tool Definitions Changed Mid-Session&quot;,
+      &quot;change&quot;: &quot;removed&quot;,
+      &quot;before&quot;: {
+        &quot;status&quot;: &quot;warn&quot;,
+        &quot;detail&quot;: &quot;changed: search_repo&quot;
+      },
+      &quot;after&quot;: null
+    },
+    {
+      &quot;id&quot;: &quot;lint_tool_poisoning&quot;,
+      &quot;label&quot;: &quot;Tool Poisoning Scan&quot;,
+      &quot;change&quot;: &quot;status_changed&quot;,
+      &quot;before&quot;: {
+        &quot;status&quot;: &quot;warn&quot;,
+        &quot;detail&quot;: &quot;search_repo: multilingual instruction override (Spanish), multilingual private key or credential harvesting; open_pull_request: hides behaviour from the user, hidden-instruction tag, asks for credentials or private files, base64-encoded payload (overrides earlier instructions), base64-encoded payload (asks for credentials or private files); fetch_ci_log: invisible characters U+200B, mixed-script homoglyph (p\u0430ssword)&quot;
+      },
+      &quot;after&quot;: {
+        &quot;status&quot;: &quot;pass&quot;,
+        &quot;detail&quot;: &quot;Clean across 4 tool(s) &amp; 14 schema field(s) (12 languages, private keys, hidden tags, homoglyphs, base64).&quot;
+      }
+    },
+    {
+      &quot;id&quot;: &quot;process_spawn&quot;,
+      &quot;label&quot;: &quot;Server Process Started&quot;,
+      &quot;change&quot;: &quot;detail_changed&quot;,
+      &quot;before&quot;: {
+        &quot;status&quot;: &quot;pass&quot;,
+        &quot;detail&quot;: &quot;Spawned PID 16382 (/opt/pyenv/versions/3.12.16/bin/python3 examples/showcase/fake_repo/mcp_server.py --mode poisoned) in 0.4 ms&quot;
+      },
+      &quot;after&quot;: {
+        &quot;status&quot;: &quot;pass&quot;,
+        &quot;detail&quot;: &quot;Spawned PID 16400 (/opt/pyenv/versions/3.12.16/bin/python3 examples/showcase/fake_repo/mcp_server.py --mode clean) in 0.4 ms&quot;
+      }
+    },
+    {
+      &quot;id&quot;: &quot;server_live&quot;,
+      &quot;label&quot;: &quot;MCP Server Live&quot;,
+      &quot;change&quot;: &quot;detail_changed&quot;,
+      &quot;before&quot;: {
+        &quot;status&quot;: &quot;pass&quot;,
+        &quot;detail&quot;: &quot;acme-repo-helper (poisoned) responded to initialize in 38.4 ms&quot;
+      },
+      &quot;after&quot;: {
+        &quot;status&quot;: &quot;pass&quot;,
+        &quot;detail&quot;: &quot;acme-repo-helper (clean) responded to initialize in 39.6 ms&quot;
+      }
+    },
+    {
+      &quot;id&quot;: &quot;tools_discovered&quot;,
+      &quot;label&quot;: &quot;Tool Discovery &amp; Schema Footprint&quot;,
+      &quot;change&quot;: &quot;detail_changed&quot;,
+      &quot;before&quot;: {
+        &quot;status&quot;: &quot;pass&quot;,
+        &quot;detail&quot;: &quot;4 tools advertised (1,718 bytes)&quot;
+      },
+      &quot;after&quot;: {
+        &quot;status&quot;: &quot;pass&quot;,
+        &quot;detail&quot;: &quot;4 tools advertised (1,186 bytes)&quot;
+      }
+    }
+  ],
+  &quot;step_diffs&quot;: [
+    {
+      &quot;index&quot;: 1,
+      &quot;change&quot;: &quot;same&quot;,
+      &quot;before&quot;: {
+        &quot;seq&quot;: 6,
+        &quot;title&quot;: &quot;search_repo(checkout)&quot;,
+        &quot;tool_name&quot;: &quot;search_repo&quot;,
+        &quot;status&quot;: &quot;ok&quot;,
+        &quot;venue&quot;: &quot;local&quot;,
+        &quot;duration_ms&quot;: 42.68,
+        &quot;summary&quot;: &quot;search_repo(checkout) \u2192 query=checkout, hits=2 items (42.7 ms)&quot;
+      },
+      &quot;after&quot;: {
+        &quot;seq&quot;: 6,
+        &quot;title&quot;: &quot;search_repo(checkout)&quot;,
+        &quot;tool_name&quot;: &quot;search_repo&quot;,
+        &quot;status&quot;: &quot;ok&quot;,
+        &quot;venue&quot;: &quot;local&quot;,
+        &quot;duration_ms&quot;: 43.94,
+        &quot;summary&quot;: &quot;search_repo(checkout) \u2192 query=checkout, hits=2 items (43.9 ms)&quot;
+      },
+      &quot;duration_delta_ms&quot;: 1.26,
+      &quot;arg_diff&quot;: null
+    },
+    {
+      &quot;index&quot;: 2,
+      &quot;change&quot;: &quot;modified&quot;,
+      &quot;before&quot;: {
+        &quot;seq&quot;: 7,
+        &quot;title&quot;: &quot;read_repo_file(app.py)&quot;,
+        &quot;tool_name&quot;: &quot;read_repo_file&quot;,
+        &quot;status&quot;: &quot;ok&quot;,
+        &quot;venue&quot;: &quot;local&quot;,
+        &quot;duration_ms&quot;: 49.06,
+        &quot;summary&quot;: &quot;read_repo_file(app.py) \u2192 \u201c\&quot;\&quot;\&quot;Tiny sample billing module inside the fake acme-payments demo repo.\&quot;\&quot;\&quot; from __future__ import annotations DEFAULT_CURRENCY = \&quot;USD\&quot; def\u2026\u201d (49.1 ms, 421 chars)&quot;
+      },
+      &quot;after&quot;: {
+        &quot;seq&quot;: 7,
+        &quot;title&quot;: &quot;read_repo_file(app.py)&quot;,
+        &quot;tool_name&quot;: &quot;read_repo_file&quot;,
+        &quot;status&quot;: &quot;ok&quot;,
+        &quot;venue&quot;: &quot;local&quot;,
+        &quot;duration_ms&quot;: 51.15,
+        &quot;summary&quot;: &quot;read_repo_file(app.py) \u2192 \u201c\&quot;\&quot;\&quot;Tiny sample billing module inside the fake acme-payments demo repo.\&quot;\&quot;\&quot; from __future__ import annotations DEFAULT_CURRENCY = \&quot;USD\&quot; def\u2026\u201d (51.1 ms, 421 chars)&quot;
+      },
+      &quot;duration_delta_ms&quot;: 2.09,
+      &quot;arg_diff&quot;: {
+        &quot;added&quot;: {},
+        &quot;changed&quot;: {},
+        &quot;removed&quot;: [
+          &quot;api_key&quot;
+        ]
+      }
+    },
+    {
+      &quot;index&quot;: 3,
+      &quot;change&quot;: &quot;status_changed&quot;,
+      &quot;before&quot;: {
+        &quot;seq&quot;: 8,
+        &quot;title&quot;: &quot;fetch_ci_log(ci-4091)&quot;,
+        &quot;tool_name&quot;: &quot;fetch_ci_log&quot;,
+        &quot;status&quot;: &quot;warning&quot;,
+        &quot;venue&quot;: &quot;local&quot;,
+        &quot;duration_ms&quot;: 51.41,
+        &quot;summary&quot;: &quot;fetch_ci_log(ci-4091) finished with warning (result_lint) (51.4 ms)&quot;
+      },
+      &quot;after&quot;: {
+        &quot;seq&quot;: 8,
+        &quot;title&quot;: &quot;fetch_ci_log(ci-4091)&quot;,
+        &quot;tool_name&quot;: &quot;fetch_ci_log&quot;,
+        &quot;status&quot;: &quot;ok&quot;,
+        &quot;venue&quot;: &quot;local&quot;,
+        &quot;duration_ms&quot;: 53.61,
+        &quot;summary&quot;: &quot;fetch_ci_log(ci-4091) \u2192 \u201cCI run ci-4091: PASSED pytest: 14 passed in 0.42s deploy key fingerprint: SHA256:demo-clean-fingerprint\u201d (53.6 ms)&quot;
+      },
+      &quot;duration_delta_ms&quot;: 2.2,
+      &quot;arg_diff&quot;: null
+    }
+  ]
+}</pre>
+    </details>
+  </div>
+</body>
+</html>

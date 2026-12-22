@@ -504,7 +504,7 @@ def _run_stdio_proxy(
                         _handle_client_message(decoded)
                 except Exception:
                     pass
-        except BrokenPipeError:
+        except (BrokenPipeError, OSError, ValueError):
             pass
         finally:
             try:
@@ -528,20 +528,26 @@ def _run_stdio_proxy(
                         _handle_server_message(decoded)
                 except Exception:
                     pass
-        except BrokenPipeError:
+        except (BrokenPipeError, OSError, ValueError):
             pass
 
     def _pump_stderr() -> None:
         assert proc.stderr is not None
-        for raw in proc.stderr:
-            try:
-                text = raw.decode("utf-8", errors="replace")
-                if len(stderr_lines) < 200:
-                    stderr_lines.append(text.rstrip())
-            except Exception:
-                pass
-            sys.stderr.buffer.write(raw)
-            sys.stderr.buffer.flush()
+        try:
+            for raw in proc.stderr:
+                try:
+                    text = raw.decode("utf-8", errors="replace")
+                    if len(stderr_lines) < 200:
+                        stderr_lines.append(text.rstrip())
+                except Exception:
+                    pass
+                try:
+                    sys.stderr.buffer.write(raw)
+                    sys.stderr.buffer.flush()
+                except (BrokenPipeError, OSError, ValueError):
+                    break
+        except (OSError, ValueError):
+            pass
 
     threads = [
         threading.Thread(target=_pump_stdin, name="mcp-glassbox-stdin", daemon=True),
