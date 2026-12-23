@@ -344,3 +344,29 @@ def test_recording_failure_does_not_break_traffic(
         resp = _post(conn, {"jsonrpc": "2.0", "id": 1, "method": "ping"})
         assert resp.status == 200
         assert json.loads(resp.read())["id"] == 1
+
+
+def test_join_upstream_path_avoids_duplicate_mcp_suffix() -> None:
+    from mcp_glassbox.proxy_http import _join_upstream_path
+
+    assert _join_upstream_path("", "/mcp") == "/mcp"
+    assert _join_upstream_path("/mcp", "/") == "/mcp"
+    assert _join_upstream_path("/mcp", "/mcp") == "/mcp"
+    assert _join_upstream_path("/mcp", "/mcp?session=1") == "/mcp?session=1"
+    assert _join_upstream_path("/mcp", "/?session=1") == "/mcp?session=1"
+    assert _join_upstream_path("/mcp", "/mcp/events") == "/mcp/events"
+    assert _join_upstream_path("/v1", "/mcp") == "/v1/mcp"
+
+
+def test_generic_http_proxy_preflight_has_no_hpc_wording(tmp_path: Path) -> None:
+    proxy = create_http_proxy("https://mcp.example.com/mcp", port=0, trace_dir=tmp_path)
+    try:
+        steps = proxy.recorder.session.steps
+        assert steps
+        assert steps[0].title == "Preflight: Runtime Check"
+        assert "Compute ID" not in steps[0].title
+        assert "config.yaml" not in steps[0].summary
+    finally:
+        proxy.server_close()
+        proxy.state.wire.close()
+        proxy.recorder.finalize()

@@ -350,7 +350,9 @@ def build_parser() -> argparse.ArgumentParser:
     exp.add_argument("jsonl", help="Session .jsonl path, session id, or 'latest'.")
     exp.add_argument("-o", "--output", default=None)
     exp.add_argument("--redact", action="store_true", help="Strip home paths and secrets.")
-    exp.add_argument("--redact-uuids", action="store_true", help="Also redact UUIDs/Compute IDs.")
+    exp.add_argument(
+        "--redact-uuids", action="store_true", help="Also redact UUIDs (session or endpoint IDs)."
+    )
     exp.add_argument("--otlp", action="store_true", help="Export as OpenTelemetry OTLP JSON.")
     exp.add_argument("--har", action="store_true", help="Export the wire log as HAR 1.2.")
     exp.set_defaults(func=_cmd_export_bundle)
@@ -413,7 +415,9 @@ def build_parser() -> argparse.ArgumentParser:
     hist.add_argument("--search", "-q", default=None, help="Free-text search across past queries.")
     hist.add_argument("--tool", default=None, help="Filter by tool name.")
     hist.add_argument("--status", default=None, help="Filter by status (ok/refusal/warning/error).")
-    hist.add_argument("--venue", default=None, help="Filter by venue (local / hpc:chrysalis).")
+    hist.add_argument(
+        "--venue", default=None, help="Filter by execution venue (e.g. local, remote)."
+    )
     hist.add_argument("--limit", type=int, default=30)
     hist.set_defaults(func=_cmd_history)
 

@@ -131,6 +131,24 @@ def _has_id(msg: dict[str, Any]) -> bool:
     return msg.get("id") is not None
 
 
+def _join_upstream_path(upstream_path: str, req_path: str) -> str:
+    """Combine upstream base path and client request path without duplicating shared suffixes.
+
+    If ``--upstream`` is ``https://example.com/mcp`` (``upstream_path='/mcp'``),
+    both ``POST /`` and ``POST /mcp`` forward to ``/mcp`` instead of ``/mcp/mcp``.
+    """
+    base = upstream_path.rstrip("/")
+    if not base:
+        return req_path or "/"
+    path_only, sep, query = req_path.partition("?")
+    suffix = f"?{query}" if sep else ""
+    if path_only in ("", "/"):
+        return f"{base}{suffix}"
+    if path_only == base or path_only.startswith(f"{base}/"):
+        return f"{path_only}{suffix}"
+    return f"{base}{path_only}{suffix}"
+
+
 @dataclass
 class _Pending:
     step: TraceStep
@@ -654,7 +672,7 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             try:
                 conn.request(
                     self.command,
-                    f"{proxy.upstream_path}{self.path}",
+                    _join_upstream_path(proxy.upstream_path, self.path),
                     body=send_body,
                     headers=self._upstream_headers(),
                 )
@@ -814,7 +832,7 @@ def create_http_proxy(
             auto_render=True,
         )
     if preflight:
-        run_preflight_probes(recorder)
+        run_preflight_probes(recorder, uxarray="uxarray" in upstream_base.lower())
     httpd = GlassboxHTTPProxy((host, port), upstream_base, recorder)
     recorder.check(
         "http_proxy_ready",

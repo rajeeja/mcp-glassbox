@@ -1,20 +1,29 @@
 # MCP Glassbox
 
 [![CI](https://github.com/rajeeja/mcp-glassbox/actions/workflows/ci.yml/badge.svg)](https://github.com/rajeeja/mcp-glassbox/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/mcp-glassbox.svg)](https://pypi.org/project/mcp-glassbox/)
+[![PyPI version](https://img.shields.io/pypi/v/mcp-glassbox.svg)](https://pypi.org/project/mcp-glassbox/)
+[![PyPI downloads](https://img.shields.io/pypi/dm/mcp-glassbox.svg)](https://pypi.org/project/mcp-glassbox/)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0%20(stdlib%20only)-brightgreen.svg)](pyproject.toml)
+[![MCP Compatible](https://img.shields.io/badge/MCP-stdio%20%26%20Streamable%20HTTP-0ea5e9.svg)](https://modelcontextprotocol.io)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Live Demos](https://img.shields.io/badge/live%20demos-GitHub%20Pages-6366f1.svg)](https://rajeeja.github.io/mcp-glassbox/)
+[![GitHub stars](https://img.shields.io/github/stars/rajeeja/mcp-glassbox?style=social)](https://github.com/rajeeja/mcp-glassbox)
 
-**A local flight recorder, security scanner, and protocol prober for MCP servers.**
+**A lightweight, local flight recorder, security scanner, and protocol prober for any MCP server.**
 
-MCP Glassbox sits between an MCP client (Claude Desktop, Cursor, Antigravity,
-VS Code, OpenCode, Claude Code, or your own script) and any MCP server, records
-the traffic, and turns each session into a single HTML page you can open from
-disk, attach to an issue, or diff against another run. It is pure Python
-standard library: no cloud account, no API key, no runtime dependencies, and it
-works offline behind firewalls.
+MCP Glassbox sits between any MCP client (Claude Desktop, Cursor, Antigravity,
+VS Code, OpenCode, Claude Code, or your own script) and any stdio or
+Streamable-HTTP MCP server, records the traffic, and turns each session into a
+single self-contained HTML page you can open from disk, attach to an issue, or
+diff against another run. It is pure Python standard library: **0 runtime
+dependencies**, no cloud account, no API key, and works offline behind
+firewalls.
+
+Built to be both **practical and educational**: every report walks you through
+*How MCP Works Under the Hood* using your session's actual JSON-RPC messages
+(handshake, tool discovery, security checks, and tool calls), with the raw wire
+payloads one click away in collapsible drawers.
 
 > **[Explore the live interactive HTML demos (no install required) →](https://rajeeja.github.io/mcp-glassbox/)**
 > [Private-Key Theft Audit](https://rajeeja.github.io/mcp-glassbox/security-private-key-demo.html) ·

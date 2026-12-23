@@ -281,9 +281,15 @@ def run_preflight_probes(
                         f"Scanned {config_used}: found endpoints {', '.join(sorted(discovered_endpoints))}."
                     ]
                     if discovered_endpoints
-                    else [
-                        "No local endpoints config.yaml found; remote checks will be extracted from MCP traffic if used."
-                    ]
+                    else (
+                        [
+                            "No local endpoints config.yaml found; remote checks will be extracted from MCP traffic if used."
+                        ]
+                        if uxarray
+                        else [
+                            "Generic MCP flight recorder active (zero runtime dependencies; server-specific extractors activate only when matched)."
+                        ]
+                    )
                 ),
             ],
             result_summary={
