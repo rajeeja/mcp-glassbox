@@ -3,17 +3,73 @@ name: Release
 on:
   release:
     types: [published]
+  schedule:
+    # Auto-publish the staged v0.2.0 Merry Christmas release on Dec 24, 2026 at 1:00 PM CST (19:00 UTC).
+    - cron: "0 19 24 12 *"
+  workflow_dispatch:
 
 permissions: {}
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      should_publish: ${{ steps.gate.outputs.should_publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "release" ]; then
+            echo "should_publish=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$EVENT_NAME" = "schedule" ] && [ "$(date -u +%Y)" != "2026" ]; then
+            echo "Skipping scheduled v0.2.0 release outside 2026."
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if gh api "repos/${REPO}/releases/tags/v0.2.0" --jq '.draft' 2>/dev/null | grep -qx "false"; then
+            echo "Release v0.2.0 is already published; skipping."
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          DRAFT_ID=$(gh api "repos/${REPO}/releases" --jq '.[] | select(.draft == true and (.tag_name == "v0.2.0" or (.name | contains("0.2.0")))) | .id' | head -n 1 || true)
+          if [ -n "$DRAFT_ID" ]; then
+            echo "Publishing staged draft release ${DRAFT_ID} as v0.2.0..."
+            gh api -X PATCH "repos/${REPO}/releases/${DRAFT_ID}" \
+              -F draft=false \
+              -f tag_name="v0.2.0" \
+              -f target_commitish="main"
+          else
+            echo "Creating and publishing release v0.2.0 from RELEASE_NOTES.md..."
+            gh release create v0.2.0 \
+              --repo "$REPO" \
+              --target main \
+              --title "MCP Glassbox 0.2.0 — Merry Christmas 🎄" \
+              --notes-file RELEASE_NOTES.md
+          fi
+          echo "should_publish=true" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: prepare
+    if: needs.prepare.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event_name == 'release' && github.ref || 'main' }}
           persist-credentials: false
       - uses: astral-sh/setup-uv@v5
       - run: uv build
