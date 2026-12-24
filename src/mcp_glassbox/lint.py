@@ -49,6 +49,10 @@ LANGUAGES_COVERED: tuple[str, ...] = (
     "Hindi",
 )
 
+#: Thresholds for flagging oversized tool catalogs that bloat LLM context windows.
+SCHEMA_BLOAT_BYTES = 40_000  # ~10,000 estimated tokens across tools/list
+SCHEMA_BLOAT_TOOLS = 50
+
 #: High-level rule families displayed in the security scan trace.
 RULE_FAMILIES: tuple[str, ...] = (
     "Prompt injection & instruction override (12 languages)",
@@ -705,6 +709,42 @@ def lint_tools(tools: list[Any]) -> list[CheckRecord]:
             evidence={"issues": hygiene[:30]} if hygiene else {},
         )
     )
+
+    tool_sizes: list[tuple[int, str]] = []
+    for tool in tools:
+        if isinstance(tool, dict):
+            t_bytes = len(json.dumps(tool, ensure_ascii=False).encode("utf-8"))
+            tool_sizes.append((t_bytes, str(tool.get("name") or "<unnamed>")))
+    total_schema_bytes = len(json.dumps(tools, ensure_ascii=False).encode("utf-8"))
+    est_tokens = total_schema_bytes // 4
+    if total_schema_bytes >= SCHEMA_BLOAT_BYTES or len(tools) >= SCHEMA_BLOAT_TOOLS:
+        largest = sorted(tool_sizes, reverse=True)[:5]
+        top_desc = ", ".join(f"{tname} (~{sz // 4:,} tok)" for sz, tname in largest[:3])
+        checks.append(
+            CheckRecord(
+                id="lint_schema_bloat",
+                category="schema",
+                label="Tool Schema Context Footprint",
+                status="warn",
+                detail=(
+                    f"{len(tools)} tools consume {total_schema_bytes:,} bytes "
+                    f"(~{est_tokens:,} prompt tokens). Largest: {top_desc}."
+                ),
+                evidence={
+                    "tool_count": len(tools),
+                    "schema_bytes": total_schema_bytes,
+                    "estimated_tokens": est_tokens,
+                    "largest_tools": [
+                        {"tool": tname, "bytes": sz, "estimated_tokens": sz // 4}
+                        for sz, tname in largest
+                    ],
+                },
+                repair=(
+                    "Trim verbose tool descriptions, remove unused tools, or split large "
+                    "servers by domain so tools/list does not crowd out the model's context."
+                ),
+            )
+        )
     return checks
 
 

@@ -22,14 +22,17 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 from mcp_glassbox.html_report import write_session_report
-from mcp_glassbox.lint import KNOWN_PROTOCOL_VERSIONS
+from mcp_glassbox.lint import KNOWN_PROTOCOL_VERSIONS, SCHEMA_BLOAT_BYTES, SCHEMA_BLOAT_TOOLS
+from mcp_glassbox.proxy_http import _extract_jsonrpc_from_response, create_http_proxy
 from mcp_glassbox.schema import (
     CheckRecord,
     default_home_dir,
@@ -293,6 +296,160 @@ class _Client:
                 return self.proc.wait()
 
 
+class _ProbeTransport(Protocol):
+    non_json: list[str]
+    stderr: list[str]
+    last_rid: Any
+
+    def alive(self) -> bool: ...
+    def send(self, msg: dict[str, Any]) -> None: ...
+    def request(
+        self, method: str, params: Any = None, *, rid: Any = None, timeout: float = 30.0
+    ) -> dict[str, Any] | None: ...
+    def drain(self, seconds: float) -> list[dict[str, Any]]: ...
+    def close(self) -> int: ...
+
+
+class _HttpClient:
+    """Streamable-HTTP JSON-RPC probe client routed through ``create_http_proxy``."""
+
+    def __init__(
+        self,
+        url: str,
+        *,
+        trace_dir: Path,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        self.proxy = create_http_proxy(url, host="127.0.0.1", port=0, trace_dir=trace_dir)
+        self.proxy.recorder.session.user_prompt = f"mcp-glassbox probe --url {url}"
+        self._thread = threading.Thread(
+            target=self.proxy.serve_forever, name="mcp-glassbox-probe-http", daemon=True
+        )
+        self._thread.start()
+        self._base_url = f"{self.proxy.url}/"
+        self._extra_headers = dict(headers or {})
+        self._session_id: str | None = None
+        self._protocol_version: str = KNOWN_PROTOCOL_VERSIONS[-1]
+        self._alive = True
+        self._next = 1000
+        self.last_rid: Any = None
+        self.non_json: list[str] = []
+        self.stderr: list[str] = []
+        self._stray: list[dict[str, Any]] = []
+        self.jsonl_path: Path = self.proxy.recorder.jsonl_path
+
+    def alive(self) -> bool:
+        return self._alive
+
+    def _headers(self) -> dict[str, str]:
+        hdrs = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": self._protocol_version,
+            **self._extra_headers,
+        }
+        if self._session_id:
+            hdrs["Mcp-Session-Id"] = self._session_id
+        return hdrs
+
+    def _post(
+        self, msg: dict[str, Any], timeout: float
+    ) -> tuple[int, str, bytes, dict[str, str]] | None:
+        req = urllib.request.Request(
+            self._base_url,
+            data=json.dumps(msg).encode("utf-8"),
+            headers=self._headers(),
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                status = int(resp.status)
+                ctype = resp.headers.get("Content-Type", "") or ""
+                sid = resp.headers.get("Mcp-Session-Id")
+                if sid:
+                    self._session_id = sid
+                return status, ctype, resp.read(), dict(resp.headers.items())
+        except urllib.error.HTTPError as exc:
+            body = b""
+            try:
+                body = exc.read()
+            except Exception:
+                pass
+            ctype = exc.headers.get("Content-Type", "") if exc.headers else ""
+            if exc.code in (401, 403):
+                self._alive = False
+                self.stderr.append(
+                    f"HTTP {exc.code}: authentication token or API key required for this endpoint"
+                )
+                return None
+            return int(exc.code), ctype, body, dict(exc.headers.items()) if exc.headers else {}
+        except Exception as exc:
+            self._alive = False
+            self.stderr.append(f"HTTP connection failed: {type(exc).__name__}: {exc}")
+            return None
+
+    def send(self, msg: dict[str, Any]) -> None:
+        res = self._post(msg, timeout=10.0)
+        if res is None:
+            return
+        _status, ctype, body, _hdrs = res
+        if not body.strip():
+            return
+        for got in _extract_jsonrpc_from_response(ctype, body):
+            if "result" in got or "error" in got:
+                self._stray.append(got)
+
+    def request(
+        self, method: str, params: Any = None, *, rid: Any = None, timeout: float = 30.0
+    ) -> dict[str, Any] | None:
+        if rid is None:
+            self._next += 1
+            rid = self._next
+        self.last_rid = rid
+        msg: dict[str, Any] = {"jsonrpc": "2.0", "id": rid, "method": method}
+        if params is not None:
+            msg["params"] = params
+        res = self._post(msg, timeout=timeout)
+        if res is None:
+            return None
+        _status, ctype, body, _hdrs = res
+        if not body.strip():
+            return None
+        msgs = _extract_jsonrpc_from_response(ctype, body)
+        for got in msgs:
+            if "method" in got:
+                continue
+            if got.get("id") == rid and type(got.get("id")) is type(rid):
+                if method == "initialize" and isinstance(got.get("result"), dict):
+                    pv = got["result"].get("protocolVersion")
+                    if isinstance(pv, str) and pv:
+                        self._protocol_version = pv
+                return got
+            if str(got.get("id")) == str(rid):
+                got["_glassbox_id_type_changed"] = True
+                return got
+        return msgs[-1] if msgs else None
+
+    def drain(self, seconds: float) -> list[dict[str, Any]]:
+        stray = list(self._stray)
+        self._stray.clear()
+        return stray
+
+    def close(self) -> int:
+        try:
+            self.proxy.shutdown()
+        except Exception:
+            pass
+        self._thread.join(timeout=5)
+        try:
+            self.proxy.server_close()
+        except Exception:
+            pass
+        self.proxy.state.wire.close()
+        self.proxy.recorder.finalize()
+        return 0
+
+
 def _text_of(result: dict[str, Any]) -> str:
     parts = []
     content = result.get("content")
@@ -389,7 +546,7 @@ def _violations(value: Any, schema: Any, path: str = "$", depth: int = 0) -> lis
 
 
 class Prober:
-    def __init__(self, client: _Client, report: ProbeReport, timeout: float) -> None:
+    def __init__(self, client: _ProbeTransport, report: ProbeReport, timeout: float) -> None:
         self.c = client
         self.r = report
         self.timeout = timeout
@@ -639,6 +796,27 @@ class Prober:
             if not cursor:
                 break
         self.r.tools = len(tools)
+        total_bytes = len(json.dumps(tools, ensure_ascii=False).encode("utf-8"))
+        if total_bytes >= SCHEMA_BLOAT_BYTES or len(tools) >= SCHEMA_BLOAT_TOOLS:
+            est_tokens = total_bytes // 4
+            largest = sorted(
+                (
+                    (
+                        len(json.dumps(t, ensure_ascii=False).encode("utf-8")),
+                        str(t.get("name") or "?"),
+                    )
+                    for t in tools
+                ),
+                reverse=True,
+            )[:3]
+            top_desc = ", ".join(f"{n} (~{sz // 4:,} tok)" for sz, n in largest)
+            self.add(
+                "schema_token_bloat",
+                "weak",
+                "Tool catalog bloats LLM context",
+                f"{len(tools)} tools consume {total_bytes:,} bytes (~{est_tokens:,} prompt tokens). "
+                f"Largest: {top_desc}.",
+            )
         for tool in tools:
             self._schema_checks(tool)
         return tools
@@ -910,6 +1088,30 @@ def run_probe(
     return report
 
 
+def run_probe_http(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    trace_dir: Path | str | None = None,
+    timeout: float = 30.0,
+    startup_timeout: float = 120.0,
+) -> ProbeReport:
+    """Probe a Streamable-HTTP MCP server through ``proxy-http`` and attach findings."""
+    root = Path(trace_dir) if trace_dir else default_home_dir()
+    report = ProbeReport(command=["--url", url])
+    client = _HttpClient(url, trace_dir=root, headers=headers)
+    prober = Prober(client, report, timeout)
+    try:
+        if prober.handshake(startup_timeout) and client.alive():
+            prober.rpc_checks()
+            tools = prober.tools()
+            prober.tool_calls(tools)
+    finally:
+        client.close()
+    _attach_session(report, client.jsonl_path, root, prober.expected_errors)
+    return report
+
+
 def _attach(report: ProbeReport, stderr: list[str], root: Path, expected: set[str]) -> None:
     marks = ("trace ready: ", "trace saved: ")
     uri = next((ln.split(m, 1)[1] for ln in stderr for m in marks if m in ln), "")
@@ -917,7 +1119,10 @@ def _attach(report: ProbeReport, stderr: list[str], root: Path, expected: set[st
         return
     parsed = urlparse(uri.strip())
     html = Path(url2pathname(parsed.path)) if parsed.scheme == "file" else Path(uri.strip())
-    jsonl = html.with_suffix(".jsonl")
+    _attach_session(report, html.with_suffix(".jsonl"), root, expected)
+
+
+def _attach_session(report: ProbeReport, jsonl: Path, root: Path, expected: set[str]) -> None:
     if not jsonl.is_file():
         return
     before = load_session_jsonl(jsonl)

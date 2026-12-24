@@ -7,9 +7,16 @@ All notable changes to this project are listed here. The format follows
 ## [0.2.0] - 2026-12-24 — Merry Christmas 🎄
 
 ### Added
-- `probe` command: drives a stdio MCP server as a client with unknown methods,
-  missing and wrong-typed arguments, notifications, and schema checks, and
-  records protocol bugs and weak validation errors as findings in the session.
+- `probe` command for both local stdio servers (`probe -- <cmd>`) and remote
+  Streamable-HTTP endpoints (`probe --url <URL> [-H "Header: Value"]`): drives
+  an MCP server with unknown methods, missing and wrong-typed arguments,
+  notifications, and schema checks, and records protocol bugs, weak validation
+  errors, and schema token-bloat warnings as findings in the session.
+- Pure-stdlib **SARIF 2.1.0** export (`--sarif [-o results.sarif]`) on both
+  `check` and `probe` for direct upload to GitHub Code Scanning.
+- Passive context-window bloat check (`lint_schema_bloat`) flagging `tools/list`
+  catalogs over 40 KB (~10,000 estimated prompt tokens) or 50+ tools, naming
+  the largest tools.
 - Upgraded security & tool-poisoning scanner covering 12 languages, private-key
   and credential harvesting (`~/.ssh`, `~/.aws/credentials`, PEM private keys),
   `initialize` server instructions, Base64-smuggled payloads, invisible Unicode,

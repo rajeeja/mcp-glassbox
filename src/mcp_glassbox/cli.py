@@ -141,6 +141,22 @@ def _cmd_check(args: argparse.Namespace) -> int:
         elif step.status in ("warning", "refusal"):
             problems.append((1, f"step {step.seq} {step.title}: {step.status} {step.summary}"))
     bad = [msg for level, msg in problems if level >= threshold]
+    if args.sarif:
+        from mcp_glassbox.sarif import session_check_to_sarif
+
+        sarif_text = (
+            json.dumps(
+                session_check_to_sarif(session, fail_on=args.fail_on, source_path=str(jsonl)),
+                indent=2,
+            )
+            + "\n"
+        )
+        if args.output:
+            Path(args.output).write_text(sarif_text, encoding="utf-8")
+            print(f"Wrote SARIF report to {args.output}", file=sys.stderr)
+        else:
+            print(sarif_text, end="")
+        return 1 if bad else 0
     for level, msg in problems:
         print(("FAIL " if level >= threshold else "note ") + msg[:300])
     print(
@@ -150,24 +166,68 @@ def _cmd_check(args: argparse.Namespace) -> int:
     return 1 if bad else 0
 
 
+def _parse_headers(raw_headers: list[str] | None) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    for item in raw_headers or []:
+        if ":" not in item:
+            raise ValueError(f"Invalid header {item!r}; expected 'Name: Value'.")
+        name, value = item.split(":", 1)
+        headers[name.strip()] = value.strip()
+    return headers
+
+
 def _cmd_probe(args: argparse.Namespace) -> int:
     """Send a server the calls that usually break it; exit 1 on bugs (or on weak, if asked)."""
-    from mcp_glassbox.probe import format_report, run_probe
+    from mcp_glassbox.probe import format_report, run_probe, run_probe_http
 
     command = list(args.command)
     if command and command[0] == "--":
         command = command[1:]
-    if not command:
-        print("Usage: mcp-glassbox probe -- <server command>", file=sys.stderr)
+    if args.url and command:
+        print("Pass either --url <URL> or `-- <server command>`, not both.", file=sys.stderr)
         return 2
-    report = run_probe(
-        command,
-        trace_dir=args.trace_dir,
-        timeout=args.timeout,
-        startup_timeout=args.startup_timeout,
-    )
-    if args.json:
-        print(json.dumps(report.to_dict(), indent=2, default=str))
+    if not args.url and not command:
+        print(
+            "Usage: mcp-glassbox probe [--url <URL> | -- <server command>]",
+            file=sys.stderr,
+        )
+        return 2
+    if args.url:
+        try:
+            headers = _parse_headers(args.header)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        report = run_probe_http(
+            args.url,
+            headers=headers,
+            trace_dir=args.trace_dir,
+            timeout=args.timeout,
+            startup_timeout=args.startup_timeout,
+        )
+    else:
+        report = run_probe(
+            command,
+            trace_dir=args.trace_dir,
+            timeout=args.timeout,
+            startup_timeout=args.startup_timeout,
+        )
+    if args.sarif:
+        from mcp_glassbox.sarif import probe_report_to_sarif
+
+        sarif_text = json.dumps(probe_report_to_sarif(report), indent=2, default=str) + "\n"
+        if args.output:
+            Path(args.output).write_text(sarif_text, encoding="utf-8")
+            print(f"Wrote SARIF report to {args.output}", file=sys.stderr)
+        else:
+            print(sarif_text, end="")
+    elif args.json:
+        json_text = json.dumps(report.to_dict(), indent=2, default=str) + "\n"
+        if args.output:
+            Path(args.output).write_text(json_text, encoding="utf-8")
+            print(f"Wrote probe JSON to {args.output}", file=sys.stderr)
+        else:
+            print(json_text, end="")
     else:
         print(format_report(report))
     failing = ("bug",) if args.fail_on == "bug" else ("bug", "weak")
@@ -371,16 +431,41 @@ def build_parser() -> argparse.ArgumentParser:
         default="error",
         help="error: failed checks and errored steps; warn: also warnings and refusals.",
     )
+    chk.add_argument(
+        "--sarif",
+        action="store_true",
+        help="Emit SARIF 2.1.0 JSON for GitHub Code Scanning / CI dashboards.",
+    )
+    chk.add_argument("-o", "--output", default=None, help="Write SARIF output to a file.")
     chk.set_defaults(func=_cmd_check)
 
     prb = sub.add_parser(
-        "probe", help="Send a stdio server malformed calls and report spec and error-handling bugs."
+        "probe",
+        help="Send a stdio or Streamable-HTTP server malformed calls and report spec/schema bugs.",
+    )
+    prb.add_argument(
+        "--url",
+        default=None,
+        help="Probe a Streamable-HTTP MCP endpoint URL instead of a stdio command.",
+    )
+    prb.add_argument(
+        "-H",
+        "--header",
+        action="append",
+        default=None,
+        help="Extra HTTP header for --url (repeatable, e.g. 'Authorization: Bearer ...').",
     )
     prb.add_argument("--timeout", type=float, default=30.0, help="Seconds to wait per call.")
     prb.add_argument(
         "--startup-timeout", type=float, default=120.0, help="Seconds to wait for initialize."
     )
     prb.add_argument("--json", action="store_true", help="Print findings as JSON.")
+    prb.add_argument(
+        "--sarif",
+        action="store_true",
+        help="Emit SARIF 2.1.0 JSON for GitHub Code Scanning / CI dashboards.",
+    )
+    prb.add_argument("-o", "--output", default=None, help="Write --sarif or --json to a file.")
     prb.add_argument(
         "--fail-on",
         choices=["bug", "weak", "never"],
