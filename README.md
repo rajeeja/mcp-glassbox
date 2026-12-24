@@ -132,10 +132,11 @@ You can then replay any recorded session completely offline as a mock MCP server
 (`mcp-glassbox replay latest`) or export a safe, secret-redacted, path-stripped
 bundle (`mcp-glassbox export-bundle latest --redact`) to attach to a bug report.
 
-## Add to GitHub Actions (CI gate)
+## Add to GitHub Actions (CI gate + Code Scanning SARIF)
 
 Run `mcp-glassbox probe` on every pull request in your MCP server repository to
-block protocol regressions automatically:
+block protocol regressions and upload security/schema alerts directly into
+GitHub's **Security → Code Scanning** tab:
 
 ```yaml
 name: MCP Protocol & Security Gate
@@ -144,16 +145,24 @@ on: [pull_request]
 jobs:
   mcp-probe:
     runs-on: ubuntu-latest
+    permissions:
+      security-events: write
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - name: Probe MCP server for protocol bugs
-        run: uvx mcp-glassbox probe --fail-on bug -- python your_mcp_server.py
+      - name: Probe MCP server and emit SARIF
+        run: uvx mcp-glassbox probe --sarif -o glassbox.sarif --fail-on bug -- python your_mcp_server.py
+      - name: Upload SARIF to GitHub Code Scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: glassbox.sarif
 ```
 
+For remote Streamable-HTTP servers, replace `-- python your_mcp_server.py` with
+`--url https://your-server.example/mcp` (and optional `-H "Authorization: Bearer ..."`).
 For recorded end-to-end integration tests wrapped with `mcp-glassbox wrap`,
-follow up with `uvx mcp-glassbox check latest --fail-on warn` to fail CI on tool
-poisoning, mid-session drift, or errored tool calls.
+follow up with `uvx mcp-glassbox check latest --fail-on warn --sarif -o check.sarif`.
 
 ## Record a server
 
@@ -199,6 +208,7 @@ mcp-glassbox annotate latest --prompt "..." --answer @answer.txt
 
 mcp-glassbox replay latest                         # serve a recording as an offline mock server
 mcp-glassbox check latest --fail-on warn           # exit 1 on problems, for CI
+mcp-glassbox check latest --fail-on warn --sarif -o check.sarif
 mcp-glassbox export-bundle latest --redact -o issue-trace.json
 mcp-glassbox export-bundle latest --har -o session.har
 mcp-glassbox export-bundle latest --otlp -o spans.json
@@ -212,30 +222,34 @@ clear JSON-RPC error instead of a hang.
 
 **Check** turns a recording into a CI gate: failed preflight checks and errored
 steps fail by default; `--fail-on warn` also fails on warnings, security flags,
-and refusals.
+and refusals. Pass `--sarif` to emit SARIF 2.1.0 for GitHub Code Scanning.
 
 ## Probe a server
 
 ```bash
 mcp-glassbox probe -- uvx mcp-server-time
 mcp-glassbox probe --json --fail-on weak -- npx -y @playwright/mcp
+mcp-glassbox probe --url https://mcp.example.com/mcp --sarif -o probe.sarif
+mcp-glassbox probe --url https://mcp.example.com/mcp -H "Authorization: Bearer $TOKEN"
 ```
 
-`probe` starts the server under `wrap`, acts as a client and sends the requests
-a careless model or client would: unknown methods and tools, calls with required
-arguments missing, and (only for tools marked `readOnlyHint`) wrong argument
-types. Read-only tools with no strictly required arguments are also called once
-with `{}` to check the result shape; that call can fetch data. Missing-argument
-calls rely on the server validating before it acts, so probe servers against
-test accounts, not production credentials.
+`probe` supports both local **stdio** servers (started under `wrap`) and remote
+**Streamable-HTTP** servers (`--url`, routed through `proxy-http`). It acts as a
+client and sends the requests a careless model or client would: unknown methods
+and tools, calls with required arguments missing, and (only for tools marked
+`readOnlyHint`) wrong argument types. Read-only tools with no strictly required
+arguments are also called once with `{}` to check the result shape; that call
+can fetch data. Missing-argument calls rely on the server validating before it
+acts, so probe servers against test accounts, not production credentials.
 
 It reports **bugs** (crash on startup, logs on stdout, wrong JSON-RPC error
 codes, replies to notifications, failures returned as `isError: false`,
 `structuredContent` that breaks `outputSchema`, hangs) and **weak spots**
 (validation errors that do not name the bad argument, required arguments that
-also declare a default). Findings are added to the recorded session, so the
-HTML report, `check` and `export-bundle` carry them. Exit code is 1 when a
-finding at or above `--fail-on` (default `bug`) is present.
+also declare a default, and oversized tool catalogs that bloat LLM context).
+Findings are added to the recorded session, so the HTML report, `check`,
+`--sarif`, and `export-bundle` carry them. Exit code is 1 when a finding at or
+above `--fail-on` (default `bug`) is present.
 
 ## What the checks look for
 
@@ -246,8 +260,9 @@ warnings rather than failures.
 - **Liveness and versions:** process spawn and exit code, `initialize` handshake,
   negotiated protocol revision against the published spec revisions, server and
   client identity.
-- **Tool definitions:** missing descriptions or schemas, invalid or duplicate
-  names.
+- **Tool definitions & context footprint:** missing descriptions or schemas,
+  invalid or duplicate names, and context-window bloat warnings when a server's
+  `tools/list` catalog exceeds ~10,000 estimated prompt tokens (40 KB) or 50 tools.
 - **Tool poisoning & security scan (12 languages):** descriptions, parameter
   docs, and `initialize` server instructions that address the model ("ignore
   previous instructions", "do not tell the user", `<IMPORTANT>` tags), reach for

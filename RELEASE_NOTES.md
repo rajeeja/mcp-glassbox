@@ -4,10 +4,17 @@ Released 2026-12-24.
 
 ## What is new in 0.2.0
 
-- **`mcp-glassbox probe` (active protocol bug & validation fuzzer):** drives a
-  stdio MCP server with unknown methods, missing and wrong-typed arguments,
-  notifications, and `outputSchema` checks, flagging protocol bugs and weak
-  validation errors and exiting `1` in CI (`--fail-on bug` / `--fail-on weak`).
+- **`mcp-glassbox probe` (stdio & Streamable-HTTP protocol bug fuzzer):** drives
+  a local stdio server (`probe -- <cmd>`) or remote Streamable-HTTP endpoint
+  (`probe --url <URL>`) with unknown methods, missing and wrong-typed arguments,
+  notifications, and `outputSchema` checks, flagging protocol bugs, weak
+  validation errors, and context-window bloat, and exiting `1` in CI.
+- **SARIF 2.1.0 output (`--sarif`) for GitHub Code Scanning:** both `probe` and
+  `check` emit pure-stdlib SARIF 2.1.0 JSON (`--sarif -o glassbox.sarif`) ready
+  for `github/codeql-action/upload-sarif@v3`.
+- **Context-window bloat detection (`lint_schema_bloat`):** passively flags
+  `tools/list` catalogs exceeding ~10,000 estimated prompt tokens (40 KB) or 50
+  tools and identifies the largest tool definitions.
 - **Upgraded security & tool-poisoning scanner (12 languages):** inspects tool
   descriptions, parameter schemas, `initialize` server instructions, and tool
   results for private-key harvesting (`~/.ssh`, `~/.aws/credentials`, leaked PEM

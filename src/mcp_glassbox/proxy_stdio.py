@@ -232,6 +232,31 @@ def _run_stdio_proxy(
         )
     )
 
+    def _register_pending(msg: dict[str, Any]) -> None:
+        """Register an outbound request in memory before forwarding so fast replies never race."""
+        method = msg.get("method")
+        req_id = msg.get("id")
+        if not isinstance(method, str) or req_id is None:
+            return
+        raw_params = msg.get("params")
+        params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
+        tool_name = (
+            str(params.get("name")) if method == "tools/call" and params.get("name") else None
+        )
+        key = str(req_id)
+        meta = params.get("_meta")
+        token = meta.get("progressToken") if isinstance(meta, dict) else None
+        with pending_lock:
+            pending[key] = _PendingRequest(
+                request_id=key,
+                method=method,
+                params=params,
+                started_perf=time.perf_counter(),
+                started_iso=utc_now_iso(),
+                tool_name=tool_name,
+                progress_token=None if token is None else str(token),
+            )
+
     def _handle_client_message(msg: dict[str, Any]) -> None:
         method = msg.get("method")
         if not isinstance(method, str):
@@ -262,23 +287,6 @@ def _run_stdio_proxy(
                 )
             )
             return
-
-        tool_name = (
-            str(params.get("name")) if method == "tools/call" and params.get("name") else None
-        )
-        key = str(req_id)
-        meta = params.get("_meta")
-        token = meta.get("progressToken") if isinstance(meta, dict) else None
-        with pending_lock:
-            pending[key] = _PendingRequest(
-                request_id=key,
-                method=method,
-                params=params,
-                started_perf=time.perf_counter(),
-                started_iso=utc_now_iso(),
-                tool_name=tool_name,
-                progress_token=None if token is None else str(token),
-            )
 
     def _record_cancel(params: dict[str, Any]) -> None:
         key = str(params.get("requestId"))
@@ -494,16 +502,23 @@ def _run_stdio_proxy(
         assert proc.stdin is not None
         try:
             for line in _raw_lines(sys.stdin.fileno()):
-                # Forward first: recording must never delay or break traffic.
-                proc.stdin.write(line)
-                proc.stdin.flush()
+                decoded: dict[str, Any] | None = None
                 try:
-                    decoded = json.loads(line.decode("utf-8"))
-                    if isinstance(decoded, dict):
-                        wire.write("c2s", decoded)
-                        _handle_client_message(decoded)
+                    raw_decoded = json.loads(line.decode("utf-8"))
+                    if isinstance(raw_decoded, dict):
+                        decoded = raw_decoded
+                        _register_pending(decoded)
                 except Exception:
                     pass
+                # Forward before any recording I/O so tracing never blocks traffic.
+                proc.stdin.write(line)
+                proc.stdin.flush()
+                if decoded is not None:
+                    try:
+                        wire.write("c2s", decoded)
+                        _handle_client_message(decoded)
+                    except Exception:
+                        pass
         except (BrokenPipeError, OSError, ValueError):
             pass
         finally:
